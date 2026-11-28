@@ -1,0 +1,10 @@
+.env
+__pycache__/
+*.pyc
+.venv/
+venv/
+backend/.seed_out/
+exports/
+node_modules/
+dist/
+.DS_Store

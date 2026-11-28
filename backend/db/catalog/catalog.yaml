@@ -1,0 +1,223 @@
+# DataPort metadata catalog: maintained as code, loaded by `python -m dbtools.load_catalog`.
+#
+# This file is what lets an accounts user (and the LLM) ask for data in business words.
+# Every physical column of a catalogued table must be described here; the loader fails
+# if a column is missing or misspelt, so the catalog can never drift from the warehouse.
+#
+# Column flags:
+#   dimension  categorical, filtered by equality / IN; distinct values indexed (unless pii/identifier)
+#   measure    numeric amount, filtered by ranges
+#   date       can be used as the time-range column
+#   pii        masked (HMAC) unless the user holds a PII entitlement for the dataset
+#   identifier high-cardinality key; validated by `format` regex, never indexed
+
+domains:
+  - code: finance
+    name: Finance
+    description: Accounts payable (vendors, invoices, payments) and the general ledger.
+  - code: payroll
+    name: Payroll
+    description: Employee master and monthly salary register. Restricted - contains salaries and personal data.
+
+datasets:
+  # ------------------------------------------------------------------ finance
+  - code: cost_centres
+    domain: finance
+    name: Cost Centres
+    description: Departments x regions that costs are booked against. Used to slice spend by team or region.
+    table: warehouse.cost_centres
+    primary_key: cost_centre_id
+    source_system: SAP FI (simulated)
+    refresh_frequency: daily
+    owner: Financial Controller
+    sensitivity: internal
+    columns:
+      - {name: cost_centre_id, display: Cost Centre ID, flags: [identifier], description: Internal numeric key of the cost centre.}
+      - {name: code, display: Cost Centre Code, flags: [dimension], description: "Short code, format CC-<dept>-<region>, e.g. CC-FIN-S.", synonyms: [cc, cost center]}
+      - {name: name, display: Cost Centre Name, flags: [dimension], description: "Readable name, e.g. Finance - South."}
+      - {name: department, display: Department, flags: [dimension], description: "Owning department (Finance, IT, Operations, Sales, Marketing, HR, Administration, Procurement).", synonyms: [team, function]}
+      - {name: region, display: Region, flags: [dimension], description: "Business region: South, West or North.", synonyms: [zone]}
+      - {name: is_active, display: Active, flags: [dimension], description: Whether the cost centre can still be booked against.}
+
+  - code: vendors
+    domain: finance
+    name: Vendors
+    description: Supplier master - one row per vendor with GST registration, payment terms and bank details.
+    table: warehouse.vendors
+    primary_key: vendor_id
+    source_system: SAP MM vendor master (simulated)
+    refresh_frequency: daily
+    owner: AP Manager
+    sensitivity: confidential
+    columns:
+      - {name: vendor_id, display: Vendor ID, flags: [identifier], description: Internal numeric vendor key.}
+      - {name: vendor_code, display: Vendor Code, flags: [identifier], format: '^V\d{5}$', description: "Vendor code used on documents, e.g. V00042.", synonyms: [supplier code]}
+      - {name: vendor_name, display: Vendor Name, flags: [identifier], description: Registered name of the supplier., synonyms: [supplier, supplier name, party]}
+      - {name: category, display: Vendor Category, flags: [dimension], description: "What the vendor supplies (IT Services, Logistics, Raw Materials, ...).", synonyms: [spend category, type]}
+      - {name: gstin, display: GSTIN, flags: [identifier], format: '^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$', description: "15-character GST registration number. Public business identifier; note it embeds the vendor PAN.", synonyms: [gst number, gst no]}
+      - {name: pan, display: Vendor PAN, flags: [identifier], format: '^[A-Z]{5}\d{4}[A-Z]$', description: "Permanent Account Number of the vendor entity (business PAN, not personal)."}
+      - {name: state, display: State, flags: [dimension], description: State of the vendor's registered address., synonyms: [location]}
+      - {name: state_code, display: GST State Code, flags: [dimension], description: "Two-digit GST state code, e.g. 32 = Kerala. Same state as us (32) means CGST+SGST, otherwise IGST."}
+      - {name: city, display: City, flags: [dimension], description: City of the vendor's registered address.}
+      - {name: contact_name, display: Contact Person, flags: [pii], description: Name of the vendor's accounts contact.}
+      - {name: contact_email, display: Contact Email, flags: [pii], description: Email of the vendor's accounts contact.}
+      - {name: contact_phone, display: Contact Phone, flags: [pii], description: Mobile number of the vendor's accounts contact.}
+      - {name: bank_account_no, display: Bank Account No, flags: [pii], description: Vendor bank account that payments are sent to.}
+      - {name: ifsc, display: IFSC, flags: [identifier], format: '^[A-Z]{4}0\d{6}$', description: IFSC code of the vendor's bank branch.}
+      - {name: payment_terms_days, display: Payment Terms (days), flags: [dimension], unit: days, description: "Agreed credit period: invoice due date = invoice date + this many days.", synonyms: [credit period, terms]}
+      - {name: msme_registered, display: MSME Registered, flags: [dimension], description: "True if the vendor is a registered MSME. By law MSME suppliers must be paid within 45 days.", synonyms: [msme, small business]}
+      - {name: onboarded_on, display: Onboarded On, flags: [date], description: Date the vendor was created in the master.}
+      - {name: is_active, display: Active, flags: [dimension], description: Whether the vendor can still be transacted with.}
+
+  - code: invoices
+    domain: finance
+    name: Vendor Invoices
+    description: Every purchase invoice received from vendors, with GST split, TDS applicability and payment status.
+    table: warehouse.invoices
+    primary_key: invoice_id
+    source_system: SAP FI accounts payable (simulated)
+    refresh_frequency: hourly
+    owner: AP Manager
+    sensitivity: confidential
+    default_date_column: invoice_date
+    columns:
+      - {name: invoice_id, display: Invoice ID, flags: [identifier], description: Internal numeric invoice key.}
+      - {name: invoice_number, display: Invoice Number, flags: [identifier], description: "The vendor's own invoice number as printed on the bill, e.g. INV/2025-26/00421.", synonyms: [bill number, invoice no]}
+      - {name: vendor_id, display: Vendor ID, flags: [identifier], description: Vendor who raised the invoice (joins to Vendors).}
+      - {name: cost_centre_id, display: Cost Centre ID, flags: [identifier], description: Cost centre the expense is booked to (joins to Cost Centres).}
+      - {name: po_number, display: PO Number, flags: [identifier], format: '^PO-\d{4}-\d{2}-\d{6}$', description: "Purchase order the invoice was raised against; empty for non-PO invoices.", synonyms: [purchase order]}
+      - {name: category, display: Spend Category, flags: [dimension], description: Spend category inherited from the vendor., synonyms: [expense type]}
+      - {name: description, display: Description, flags: [dimension], description: Short description of what was billed.}
+      - {name: invoice_date, display: Invoice Date, flags: [date], description: Date printed on the vendor's invoice., synonyms: [bill date]}
+      - {name: received_date, display: Received Date, flags: [date], description: Date accounts payable received and booked the invoice.}
+      - {name: due_date, display: Due Date, flags: [date], description: Date payment is due (invoice date + payment terms).}
+      - {name: fiscal_year, display: Fiscal Year, flags: [dimension], description: "Indian fiscal year of the invoice date, April-March, e.g. FY2025-26.", synonyms: [fy, financial year]}
+      - {name: taxable_amount, display: Taxable Amount, flags: [measure], unit: INR, description: Invoice value before GST., synonyms: [base amount, net amount before tax]}
+      - {name: gst_rate, display: GST Rate, flags: [dimension], unit: "%", description: GST rate applied (5/12/18/28).}
+      - {name: cgst_amount, display: CGST, flags: [measure], unit: INR, description: Central GST - only for vendors in Kerala (intra-state).}
+      - {name: sgst_amount, display: SGST, flags: [measure], unit: INR, description: State GST - only for vendors in Kerala (intra-state).}
+      - {name: igst_amount, display: IGST, flags: [measure], unit: INR, description: Integrated GST - for vendors outside Kerala (inter-state).}
+      - {name: total_amount, display: Invoice Total, flags: [measure], unit: INR, description: Taxable amount plus all GST. This is what we owe the vendor before TDS., synonyms: [invoice amount, gross amount, bill amount]}
+      - {name: tds_section, display: TDS Section, flags: [dimension], description: "Income-tax section TDS is deducted under: 194C (contractors), 194J (professional/technical). Empty if not applicable."}
+      - {name: tds_rate, display: TDS Rate, flags: [dimension], unit: "%", description: TDS percentage applied on the taxable amount.}
+      - {name: paid_amount, display: Amount Settled, flags: [measure], unit: INR, description: Amount settled so far (bank payments plus TDS withheld).}
+      - {name: status, display: Payment Status, flags: [dimension], description: "paid, partially_paid, unpaid (not yet due), overdue (past due, unpaid) or disputed.", synonyms: [state, payment state]}
+      - {name: last_payment_date, display: Last Payment Date, flags: [date], description: Date of the most recent payment against this invoice.}
+
+  - code: payments
+    domain: finance
+    name: Vendor Payments
+    description: Bank payments made to vendors against invoices, with TDS withheld and UTR references.
+    table: warehouse.payments
+    primary_key: payment_id
+    source_system: HDFC corporate banking + SAP (simulated)
+    refresh_frequency: hourly
+    owner: Treasury Manager
+    sensitivity: confidential
+    default_date_column: payment_date
+    columns:
+      - {name: payment_id, display: Payment ID, flags: [identifier], description: Internal numeric payment key.}
+      - {name: invoice_id, display: Invoice ID, flags: [identifier], description: Invoice this payment settles (joins to Vendor Invoices).}
+      - {name: vendor_id, display: Vendor ID, flags: [identifier], description: Vendor paid (joins to Vendors).}
+      - {name: payment_date, display: Payment Date, flags: [date], description: Value date of the bank transfer., synonyms: [paid on, date paid]}
+      - {name: gross_amount, display: Gross Amount Settled, flags: [measure], unit: INR, description: Amount of the invoice settled by this payment (net transfer + TDS).}
+      - {name: tds_amount, display: TDS Withheld, flags: [measure], unit: INR, description: Tax deducted at source and paid to the government instead of the vendor.}
+      - {name: net_amount, display: Net Amount Paid, flags: [measure], unit: INR, description: Amount actually transferred to the vendor's bank account., synonyms: [amount paid, payment amount]}
+      - {name: payment_mode, display: Payment Mode, flags: [dimension], description: "NEFT, RTGS (high value), IMPS or CHEQUE.", synonyms: [mode, channel]}
+      - {name: utr_reference, display: UTR / Cheque No, flags: [identifier], description: Bank UTR reference (or cheque number) for the transfer., synonyms: [utr, transaction reference]}
+      - {name: bank_account, display: Paying Bank Account, flags: [dimension], description: Our bank account the payment was made from.}
+      - {name: fiscal_year, display: Fiscal Year, flags: [dimension], description: Fiscal year of the payment date (April-March)., synonyms: [fy]}
+
+  - code: gl_entries
+    domain: finance
+    name: General Ledger Entries
+    description: Double-entry journal lines for AP invoices, vendor payments and payroll. Debits equal credits per journal.
+    table: warehouse.gl_entries
+    primary_key: entry_id
+    source_system: SAP FI general ledger (simulated)
+    refresh_frequency: daily
+    owner: Financial Controller
+    sensitivity: confidential
+    default_date_column: entry_date
+    columns:
+      - {name: entry_id, display: Entry ID, flags: [identifier], description: Unique journal line id.}
+      - {name: journal_id, display: Journal ID, flags: [identifier], description: Groups the lines of one balanced journal.}
+      - {name: entry_date, display: Posting Date, flags: [date], description: Date the journal was posted., synonyms: [posting date, gl date]}
+      - {name: fiscal_year, display: Fiscal Year, flags: [dimension], description: Fiscal year (April-March)., synonyms: [fy]}
+      - {name: fiscal_period, display: Fiscal Period, flags: [dimension], description: "Month number within the fiscal year: 1 = April ... 12 = March.", synonyms: [period, month]}
+      - {name: account_code, display: GL Account Code, flags: [dimension], description: "Chart-of-accounts code, e.g. 2100 Accounts Payable, 5100 IT Services Expense.", synonyms: [gl code, account]}
+      - {name: account_name, display: GL Account Name, flags: [dimension], description: Name of the GL account., synonyms: [ledger, ledger name]}
+      - {name: account_type, display: Account Type, flags: [dimension], description: "asset, liability or expense."}
+      - {name: cost_centre_id, display: Cost Centre ID, flags: [identifier], description: Cost centre for expense lines; empty for balance-sheet lines.}
+      - {name: debit, display: Debit, flags: [measure], unit: INR, description: Debit amount (zero on credit lines).}
+      - {name: credit, display: Credit, flags: [measure], unit: INR, description: Credit amount (zero on debit lines).}
+      - {name: source_type, display: Source, flags: [dimension], description: "What created the journal: AP_INVOICE, AP_PAYMENT, PAYROLL, PAYROLL_PAYMENT."}
+      - {name: source_ref, display: Source Reference, flags: [identifier], description: "Reference of the source document (invoice no, UTR, payroll batch)."}
+      - {name: narration, display: Narration, flags: [identifier], description: Free-text description of the journal.}
+
+  # ------------------------------------------------------------------ payroll (restricted)
+  - code: employees
+    domain: payroll
+    name: Employees
+    description: Employee master with department, grade and joining/exit dates. Contains personal data.
+    table: warehouse.employees
+    primary_key: employee_id
+    source_system: HRMS (simulated)
+    refresh_frequency: daily
+    owner: HR Operations Head
+    sensitivity: restricted
+    default_date_column: date_of_joining
+    columns:
+      - {name: employee_id, display: Employee ID, flags: [identifier], description: Internal numeric employee key.}
+      - {name: emp_code, display: Employee Code, flags: [identifier], format: '^E\d{5}$', description: "Employee code, e.g. E00042.", synonyms: [emp id, staff id]}
+      - {name: full_name, display: Employee Name, flags: [pii], description: Full name of the employee.}
+      - {name: email, display: Work Email, flags: [pii], description: Official email address.}
+      - {name: phone, display: Mobile, flags: [pii], description: Personal mobile number.}
+      - {name: pan, display: Employee PAN, flags: [pii], description: Personal PAN - highly sensitive.}
+      - {name: bank_account_no, display: Salary Account No, flags: [pii], description: Bank account salary is credited to.}
+      - {name: ifsc, display: IFSC, flags: [pii], description: IFSC of the salary account branch.}
+      - {name: department, display: Department, flags: [dimension], description: Department the employee works in., synonyms: [team]}
+      - {name: designation, display: Designation, flags: [dimension], description: Job title., synonyms: [title, role]}
+      - {name: grade, display: Grade, flags: [dimension], description: "Pay grade G1 (entry) to G6 (director)."}
+      - {name: cost_centre_id, display: Cost Centre ID, flags: [identifier], description: Cost centre salary is charged to.}
+      - {name: work_state, display: Work State, flags: [dimension], description: State of the work location (drives professional tax).}
+      - {name: date_of_joining, display: Date of Joining, flags: [date], description: First working day., synonyms: [doj, joining date]}
+      - {name: exit_date, display: Exit Date, flags: [date], description: Last working day; empty for current employees.}
+      - {name: employment_status, display: Status, flags: [dimension], description: active or exited.}
+
+  - code: payroll
+    domain: payroll
+    name: Payroll Register
+    description: Monthly salary register - earnings, statutory deductions and net pay per employee per month.
+    table: warehouse.payroll
+    primary_key: payroll_id
+    source_system: Payroll engine (simulated)
+    refresh_frequency: monthly
+    owner: Payroll Manager
+    sensitivity: restricted
+    default_date_column: pay_month
+    columns:
+      - {name: payroll_id, display: Payroll Line ID, flags: [identifier], description: Unique salary line id.}
+      - {name: employee_id, display: Employee ID, flags: [identifier], description: Employee paid (joins to Employees).}
+      - {name: pay_month, display: Pay Month, flags: [date], description: Salary month (first day of the month)., synonyms: [salary month, month]}
+      - {name: fiscal_year, display: Fiscal Year, flags: [dimension], description: Fiscal year of the pay month., synonyms: [fy]}
+      - {name: basic_pay, display: Basic, flags: [measure], unit: INR, description: Basic salary (40% of gross).}
+      - {name: hra, display: HRA, flags: [measure], unit: INR, description: House rent allowance.}
+      - {name: special_allowance, display: Special Allowance, flags: [measure], unit: INR, description: Balancing allowance.}
+      - {name: gross_pay, display: Gross Pay, flags: [measure], unit: INR, description: Total monthly earnings before deductions., synonyms: [gross salary]}
+      - {name: pf_employee, display: Employee PF, flags: [measure], unit: INR, description: "Employee provident fund contribution: 12% of basic, capped at basic 15,000."}
+      - {name: professional_tax, display: Professional Tax, flags: [measure], unit: INR, description: State professional tax (none in Delhi).}
+      - {name: tds, display: TDS on Salary, flags: [measure], unit: INR, description: "Income tax deducted (new regime, simplified).", synonyms: [income tax]}
+      - {name: net_pay, display: Net Pay, flags: [measure], unit: INR, description: Amount credited to the employee's account., synonyms: [take home, net salary]}
+      - {name: paid_on, display: Paid On, flags: [date], description: Date salary was credited (last working day of the month).}
+
+# Curated joins. Only many_to_one joins can be used in a Query Spec (no row fan-out).
+joins:
+  - {from: invoices, to: vendors, from_column: vendor_id, to_column: vendor_id, cardinality: many_to_one, description: Vendor who raised the invoice.}
+  - {from: invoices, to: cost_centres, from_column: cost_centre_id, to_column: cost_centre_id, cardinality: many_to_one, description: Cost centre the invoice is booked to.}
+  - {from: payments, to: invoices, from_column: invoice_id, to_column: invoice_id, cardinality: many_to_one, description: Invoice settled by the payment.}
+  - {from: payments, to: vendors, from_column: vendor_id, to_column: vendor_id, cardinality: many_to_one, description: Vendor paid.}
+  - {from: gl_entries, to: cost_centres, from_column: cost_centre_id, to_column: cost_centre_id, cardinality: many_to_one, description: Cost centre of expense lines.}
+  - {from: employees, to: cost_centres, from_column: cost_centre_id, to_column: cost_centre_id, cardinality: many_to_one, description: Cost centre salary is charged to.}
+  - {from: payroll, to: employees, from_column: employee_id, to_column: employee_id, cardinality: many_to_one, description: Employee the salary line belongs to.}
+  - {from: vendors, to: invoices, from_column: vendor_id, to_column: vendor_id, cardinality: one_to_many, description: "Invoices of a vendor (documented only: one_to_many joins are blocked in Query Specs)."}
