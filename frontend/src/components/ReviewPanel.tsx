@@ -75,7 +75,7 @@ function PreviewTable({ preview, details }: { preview: PreviewResult; details: R
   );
 }
 
-export function ReviewPanel({ compiled, compiling, preview, previewing, issues, details, onPreview, canPreview }: {
+export function ReviewPanel({ compiled, compiling, preview, previewing, issues, details, onPreview, canPreview, onSubmit, submitting }: {
   compiled: CompileResult | null;
   compiling: boolean;
   preview: PreviewResult | null;
@@ -84,6 +84,8 @@ export function ReviewPanel({ compiled, compiling, preview, previewing, issues, 
   details: Record<string, DatasetDetail>;
   onPreview: () => void;
   canPreview: boolean;
+  onSubmit: () => void;
+  submitting: boolean;
 }) {
   const [showSql, setShowSql] = useState(true);
   const current = preview ?? compiled;
@@ -165,8 +167,8 @@ export function ReviewPanel({ compiled, compiling, preview, previewing, issues, 
             </p>
             <div className="flex gap-2">
               {preview && <Button onClick={onPreview} disabled={previewing}>{previewing ? <Spinner /> : "Refresh preview"}</Button>}
-              <Button variant="accent" disabled title="Background extraction and email arrive in Phase 5">
-                {needsApproval ? "Send for approval" : "Request extract"}
+              <Button variant="accent" disabled={!canPreview || submitting} onClick={onSubmit}>
+                {submitting ? <Spinner /> : <Icon name="send" />} {needsApproval ? "Send for approval" : "Request extract"}
               </Button>
             </div>
           </div>

@@ -147,3 +147,61 @@ export interface FieldIssue {
   field: string;
   message: string;
 }
+
+// ---- Chat (backend/app/api/chat.py)
+export type ChatStatus = "" | "ready" | "answered" | "needs_clarification" | "confirmed";
+
+export interface ChatMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface ChatTurn {
+  thread_id: string;
+  status: ChatStatus;
+  reply: string;
+  spec: QuerySpec | null;
+  compiled: CompileResult | null;
+  messages: ChatMessage[];
+  request?: SubmittedRef | null;
+}
+
+// ---- Extract requests (backend/app/api/requests.py)
+export type RequestStatus =
+  | "pending_approval" | "approved" | "rejected" | "queued" | "running" | "completed" | "failed" | "expired" | "draft" | "confirmed";
+
+export interface ExtractRequest {
+  request_id: string;
+  request_no: number;
+  reference: string;
+  status: RequestStatus;
+  dataset: string | null;
+  dataset_name: string | null;
+  domain: string | null;
+  nl_query: string | null;
+  requester_name: string;
+  requester_email: string;
+  needs_approval: boolean;
+  approval_reasons: string[];
+  approver_name: string | null;
+  approved_at: string | null;
+  rejection_note: string | null;
+  estimated_rows: number | null;
+  row_count: number | null;
+  file_size_bytes: number | null;
+  download_expires_at: string | null;
+  download_count: number;
+  error_message: string | null;
+  generated_sql: string | null;
+  query_spec: QuerySpec | null;
+  created_at: string;
+  completed_at: string | null;
+  can_download: boolean;
+}
+
+export interface SubmittedRef {
+  request_id: string;
+  reference: string;
+  status: RequestStatus;
+  approval_reasons: string[];
+}

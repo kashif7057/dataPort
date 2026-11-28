@@ -37,6 +37,14 @@ class Settings:
     approval_row_threshold: int = 50_000    # more rows than this -> needs an approver
     preview_rows: int = 20
     preview_timeout_ms: int = 8_000
+    checkpoint_database_url: str = ""        # LangGraph checkpoints (direct, non-pooled connection)
+    smtp_host: str = "localhost"              # Mailpit locally
+    smtp_port: int = 1025
+    mail_from: str = "DataPort <no-reply@dataport.local>"
+    app_base_url: str = "http://localhost:5173"
+    export_dir: str = ""
+    download_ttl_hours: int = 24
+    max_active_requests: int = 5              # per user: pending + queued + running
 
 
 @lru_cache
@@ -52,6 +60,13 @@ def get_settings() -> Settings:
         reader_database_url=_require("READER_DATABASE_URL"),
         pii_hmac_key=pii_key,
         approval_row_threshold=int(os.getenv("APPROVAL_ROW_THRESHOLD", "50000")),
+        checkpoint_database_url=os.getenv("DATABASE_URL_DIRECT") or _require("DATABASE_URL"),
+        smtp_host=os.getenv("SMTP_HOST", "localhost"),
+        smtp_port=int(os.getenv("SMTP_PORT", "1025")),
+        mail_from=os.getenv("MAIL_FROM", "DataPort <no-reply@dataport.local>"),
+        app_base_url=os.getenv("APP_BASE_URL", "http://localhost:5173").rstrip("/"),
+        export_dir=os.getenv("EXPORT_DIR") or str(BACKEND_DIR / "exports"),
+        download_ttl_hours=int(os.getenv("DOWNLOAD_TTL_HOURS", "24")),
         jwt_secret=secret,
         jwt_expire_minutes=int(os.getenv("JWT_EXPIRE_MINUTES", "60")),
         cors_origins=[o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",") if o.strip()],

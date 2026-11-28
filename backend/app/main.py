@@ -12,7 +12,8 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from .api import auth, catalog, query
+from .ai import service as chat_service
+from .api import auth, catalog, chat, query, requests
 from .core import db
 from .core.config import get_settings
 
@@ -25,7 +26,10 @@ async def lifespan(app: FastAPI):
     settings = get_settings()
     db.open_pool(settings.database_url, settings.db_pool_max, settings.reader_database_url)
     log.info("Database pool open")
+    chat_service.open_checkpointer(settings.checkpoint_database_url)
+    log.info("LangGraph checkpointer ready")
     yield
+    chat_service.close_checkpointer()
     db.close_pool()
 
 
@@ -33,7 +37,7 @@ def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(
         title="DataPort API",
-        version="0.2.0",
+        version="0.5.0",
         description="Self-service data extracts: natural language -> Query Spec -> governed SQL -> emailed extract.",
         lifespan=lifespan,
     )
@@ -43,6 +47,7 @@ def create_app() -> FastAPI:
         allow_credentials=False,          # bearer tokens in headers, no cookies
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=["Authorization", "Content-Type"],
+        expose_headers=["Content-Disposition"],
     )
 
     @app.middleware("http")
@@ -69,6 +74,8 @@ def create_app() -> FastAPI:
     app.include_router(auth.router)
     app.include_router(catalog.router)
     app.include_router(query.router)
+    app.include_router(chat.router)
+    app.include_router(requests.router)
     return app
 
 

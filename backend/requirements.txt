@@ -12,3 +12,7 @@ argon2-cffi>=23.1
 
 # Query engine (Phase 2)
 sqlglot>=25
+
+# AI layer (Phase 4). LLM calls use plain HTTPS: no vendor SDK needed.
+langgraph>=0.6
+langgraph-checkpoint-postgres>=2.0

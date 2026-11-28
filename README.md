@@ -4,9 +4,9 @@
 
 > The LLM never writes executable SQL. It produces a structured **Query Spec**; a deterministic builder compiles that into SQL. This one decision is what makes the system safe, auditable and governable.
 
-![DataPort workspace](docs/screenshots/workspace.png)
+![DataPort assistant](docs/screenshots/assistant.png)
 
-Status: **Phase 0: Data foundation** ✅ · **Phase 1: API + auth + catalog** ✅ · **Phase 2: Query engine** ✅ · **Phase 3: Web app** ✅
+Status: **Phase 0: Data foundation** ✅ · **Phase 1: API + auth + catalog** ✅ · **Phase 2: Query engine** ✅ · **Phase 3: Web app** ✅ · **Phase 4: AI assistant** ✅ · **Phase 5: Delivery** ✅
 
 ---
 
@@ -218,6 +218,71 @@ The Vite dev server proxies `/api` to FastAPI, so the browser sees a single orig
 <img src="docs/screenshots/did-you-mean.png" width="49%"> <img src="docs/screenshots/pii-masked.png" width="49%">
 </p>
 
+## Phase 4: AI assistant (LangGraph)
+
+The user types *"pending invoices from Kerla suppliers, biggest first"*. The assistant fills in the request editor: Vendor Invoices joined with Vendors, Payment Status ∈ {unpaid, overdue}, State = Kerala, this FY, sorted by amount. It explains what it did and waits for **"Looks good"**.
+
+```mermaid
+flowchart LR
+    START --> ingest --> understand
+    understand -->|build| resolve_filters
+    understand -->|answer / clarify| respond
+    resolve_filters -->|unresolved value| respond
+    resolve_filters --> validate
+    validate -->|compile error, max 2 repairs| understand
+    validate --> explain --> respond --> await_user
+    await_user -->|"interrupt(): user replies"| ingest
+    await_user -->|"Looks good"| finalize --> END
+```
+
+| Node | LLM? | What it does |
+|---|---|---|
+| `understand` | yes | Maps business language to a **Query Spec** (JSON), using catalog context the user is allowed to see (descriptions, synonyms, allowed values) |
+| `resolve_filters` | fallback only | Exact match, then case fix, then trigram suggestion (deterministic); the LLM is used only if those fail, and only values from the column's allowed list are accepted, so **invented values are discarded** |
+| `validate` | no | The real compiler + sqlglot validator. Errors go back to `understand` for repair (max 2 rounds) |
+| `explain` | yes | 2–4 plain-English sentences for the accounts user |
+| `await_user` | no | `interrupt()`: **human-in-the-loop gate**. The graph pauses, and the state is checkpointed in Postgres (`PostgresSaver`), so conversations survive reloads and restarts |
+
+**Safety:** the LLM only ever produces a spec. Domain scoping, row-level policies, PII masking, joins and limits are still enforced by the compiler, so a prompt-injected or confused model can't widen access. Threads are owned per user (`app.chat_thread`); anyone else gets a 404.
+
+**Provider-agnostic:** `app/ai/llm.py` talks to **Groq** (default: `openai/gpt-oss-120b`), **OpenAI** or **Anthropic** over plain HTTPS, with retries and backoff. Every call logs tokens, cost and latency to `app.llm_usage`:
+```sql
+SELECT node, count(*), sum(prompt_tokens + completion_tokens) AS tokens, round(sum(cost_usd), 5) AS usd
+FROM app.llm_usage GROUP BY node;
+```
+
+**Tests:** `tests/test_agent.py` and `tests/test_chat_api.py` run the real catalog, compiler and LangGraph with a **scripted fake LLM**, so there's no API key and no cost. `tests/test_llm.py` covers provider formats, retries and JSON parsing.
+
+## Phase 5: Delivery
+
+```
+Request extract ─► pending_approval ──approve──► queued ─► running ─► completed ─► expired (24 h)
+      │                  └──reject──► rejected        worker: recompile with current permissions,
+      └─(no approval needed)──► queued                 COPY … TO STDOUT as dataport_reader
+```
+
+**Run everything** (4 terminals):
+```powershell
+mailpit                                   # email inbox -> http://localhost:8025
+cd backend; .venv\Scripts\activate; uvicorn app.main:app --reload
+cd backend; .venv\Scripts\activate; python -m app.worker
+cd frontend; npm run dev                  # -> http://localhost:5173
+```
+Mailpit is a single `.exe` from github.com/axllent/mailpit/releases (`mailpit-windows-amd64.zip`).
+
+| Piece | How |
+|---|---|
+| Submit | Server-side re-compile + re-validate + bounded row count; approval needed for restricted data, unmasked PII or > 50,000 rows; max 5 active requests per user |
+| Approvals | Approver/admin in the request's domain; **can't approve your own request**; guarded state transitions (`UPDATE … WHERE status = 'pending_approval'`), so double approval gets a 409 |
+| Worker | `jobs.claim_next()` with `FOR UPDATE SKIP LOCKED`; wakes on **`LISTEN/NOTIFY`** (a trigger on `jobs.job`) instead of busy polling; retries with backoff; requeues stale jobs; reconnects after Neon scale-to-zero |
+| Export | Recompiled with the requester's **current** permissions; `COPY (…) TO STDOUT` as `dataport_reader` in a read-only transaction with a 10-minute timeout; UTF-8 BOM (so Excel shows ₹ correctly); atomic write + SHA-256 |
+| Delivery | Email has **no data and no attachment**, only a link. Download requires login, **requester only** (approvers don't get the data), expires after 24 h (the file is then deleted) |
+| Audit | `request.submitted/approved/rejected/cancelled`, `extract.completed/failed/downloaded/expired`, each with spec/SQL hashes |
+
+> **Neon tip:** the worker keeps a connection open; stop it when you're not demoing to save free compute hours. `python -m app.worker --once` processes the queue and exits.
+
+<p><img src="docs/screenshots/approvals.png" width="49%"> <img src="docs/screenshots/my-requests.png" width="49%"></p>
+
 ## Roadmap
 | Phase | Deliverable |
 |---|---|
@@ -225,6 +290,6 @@ The Vite dev server proxies `/api` to FastAPI, so the browser sees a single orig
 | **P1** ✅ | FastAPI, JWT auth (analyst / approver / admin), catalog API |
 | **P2** ✅ | Query Spec → compiler → sqlglot validator → policy → bounded count + preview |
 | **P3** ✅ | React UI: dataset browser, request editor, live SQL, preview, approval badge, chat layout |
-| P4 | LangGraph: NL → Query Spec, filter resolver, SQL explainer, Confirm/Approve interrupts |
-| P5 | Worker, CSV export, email via Mailpit, approvals, audit |
+| **P4** ✅ | LangGraph assistant: NL → Query Spec, filter resolver, repair loop, explainer, confirm gate, Postgres checkpoints |
+| **P5** ✅ | Requests, approval workflow, background worker (LISTEN/NOTIFY, COPY as reader), CSV delivery, Mailpit email |
 | P6 | Eval harness, diagrams, demo video |

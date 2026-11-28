@@ -8,3 +8,4 @@ exports/
 node_modules/
 dist/
 .DS_Store
+backend/exports/

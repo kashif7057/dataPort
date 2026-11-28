@@ -1,5 +1,5 @@
 import type {
-  CompileResult, DatasetDetail, DatasetSummary, Domain, FieldIssue, PreviewResult, QuerySpec, User,
+  ChatTurn, CompileResult, ExtractRequest, DatasetDetail, DatasetSummary, Domain, FieldIssue, PreviewResult, QuerySpec, User,
   ValueOption, VerifyResult,
 } from "./types";
 
@@ -82,4 +82,37 @@ export const api = {
 
   compile: (spec: QuerySpec) => post<CompileResult>("/api/query/compile", spec),
   preview: (spec: QuerySpec) => post<PreviewResult>("/api/query/preview", spec),
+
+  newThread: () => post<{ thread_id: string }>("/api/chat/threads", {}),
+  thread: (id: string) => request<ChatTurn>(`/api/chat/threads/${encodeURIComponent(id)}`),
+  sendMessage: (id: string, text: string, spec: QuerySpec | null) =>
+    post<ChatTurn>(`/api/chat/threads/${encodeURIComponent(id)}/messages`, { text, spec }),
+  confirm: (id: string, spec: QuerySpec | null) =>
+    post<ChatTurn>(`/api/chat/threads/${encodeURIComponent(id)}/confirm`, { spec }),
+
+  submit: (spec: QuerySpec, nl_query?: string | null) => post<ExtractRequest>("/api/requests", { spec, nl_query }),
+  myRequests: () => request<ExtractRequest[]>("/api/requests"),
+  approvals: () => request<ExtractRequest[]>("/api/approvals"),
+  approve: (id: string, note?: string) => post<ExtractRequest>(`/api/requests/${id}/approve`, { note: note || null }),
+  reject: (id: string, note: string) => post<ExtractRequest>(`/api/requests/${id}/reject`, { note }),
+  cancel: (id: string) => post<ExtractRequest>(`/api/requests/${id}/cancel`, {}),
+
+  /** Authenticated download: fetch with the bearer token, then save the blob. */
+  async download(id: string, fallbackName: string) {
+    const headers = new Headers();
+    if (token) headers.set("Authorization", `Bearer ${token}`);
+    const res = await fetch(`/api/requests/${id}/download`, { headers });
+    if (!res.ok) {
+      let msg = `${res.status}`;
+      try { msg = (await res.json()).detail ?? msg; } catch { /* ignore */ }
+      throw new ApiError(res.status, msg);
+    }
+    const name = /filename="?([^";]+)"?/.exec(res.headers.get("Content-Disposition") ?? "")?.[1] ?? fallbackName;
+    const url = URL.createObjectURL(await res.blob());
+    const a = Object.assign(document.createElement("a"), { href: url, download: name });
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  },
 };
