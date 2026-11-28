@@ -4,7 +4,7 @@
 
 > The LLM never writes executable SQL. It produces a structured **Query Spec**; a deterministic builder compiles that into SQL. This one decision is what makes the system safe, auditable and governable.
 
-Status: **Phase 0: Data foundation** ✅
+Status: **Phase 0: Data foundation** ✅ · **Phase 1: API + auth + catalog** ✅
 
 ---
 
@@ -115,11 +115,53 @@ SELECT name, sample_values FROM catalog.column_meta WHERE is_pii LIMIT 5;
 
 ---
 
+## Phase 1: API
+
+```powershell
+cd backend
+.venv\Scripts\activate
+pip install -r requirements-dev.txt
+python -m dbtools.seed_users          # demo users (password = DEMO_USER_PASSWORD)
+uvicorn app.main:app --reload         # -> http://localhost:8000/docs
+pytest -v                             # unit + integration tests
+```
+
+### Demo users
+| Email | Role | Sees |
+|---|---|---|
+| `analyst@dataport.local` | analyst | Finance |
+| `analyst.south@dataport.local` | analyst | Finance, **South region only** (row-level policy) |
+| `approver@dataport.local` | approver | Finance + Payroll, unmasked vendor PII |
+| `admin@dataport.local` | admin | Everything |
+
+### Endpoints
+| Method | Path | Step |
+|---|---|---|
+| POST | `/api/auth/login` | OAuth2 password flow → JWT (60 min) |
+| GET | `/api/auth/me` | Current user + domains |
+| GET | `/api/catalog/domains` | 1: domains I can access |
+| GET | `/api/catalog/datasets?domain=finance` | 2: dataset cards |
+| GET | `/api/catalog/datasets/{code}` | 3: columns (masked PII samples) + allowed joins |
+| GET | `/api/catalog/datasets/{code}/columns/{col}/values?q=` | 4: autocomplete (prefix → substring → trigram) |
+| POST | `/api/catalog/datasets/{code}/columns/{col}/verify` | 5: exact / case fix / suggestions / format & type checks |
+| GET | `/api/catalog/search?q=` | Find datasets and columns by business words and synonyms |
+
+### Security decisions
+- **Argon2id** password hashing. Unknown emails still run a full hash, so response time doesn't reveal which accounts exist; every failure returns the same message.
+- **Login throttle:** 5 failures per email + IP in 15 minutes → HTTP 429.
+- **JWT pinned to HS256** with issuer, audience and expiry required. `alg=none` and tampered tokens are rejected (see `tests/test_security.py`).
+- The **user is reloaded from the DB on every request**, so deactivation and grant changes apply immediately.
+- **404, not 403,** for datasets outside the caller's domains: the API never confirms that a restricted dataset exists.
+- **Row-level policies apply to the catalog too:** autocomplete and verification never show values the user couldn't extract, and a hidden value reports as `not_found`.
+- Every login, successful or failed, goes into the hash-chained audit log.
+- Security headers on every response, no stack traces to clients, and CORS restricted to the frontend origin.
+- **Sync psycopg with a connection pool:** psycopg's async mode doesn't work with Windows' default event loop. The pool re-checks connections after Neon's scale-to-zero, and prepared statements are disabled for Neon's PgBouncer.
+
 ## Roadmap
 | Phase | Deliverable |
 |---|---|
 | **P0** ✅ | Data foundation |
-| P1 | FastAPI skeleton, JWT auth (analyst / approver / admin), catalog API |
+| **P1** ✅ | FastAPI, JWT auth (analyst / approver / admin), catalog API |
 | P2 | Query Spec → SQL builder (sqlglot AST) → validator → policy → preview |
 | P3 | React UI: chat + review/edit screen |
 | P4 | LangGraph: NL → Query Spec, filter resolver, SQL explainer, Confirm/Approve interrupts |

@@ -1,4 +1,11 @@
-# Phase 0: database tooling
-psycopg[binary]>=3.2,<4
+# Database tooling (Phase 0)
+psycopg[binary,pool]>=3.2,<4
 python-dotenv>=1.0
 PyYAML>=6.0
+
+# API (Phase 1)
+fastapi>=0.115
+uvicorn[standard]>=0.30
+python-multipart>=0.0.9      # OAuth2 login form
+PyJWT>=2.9
+argon2-cffi>=23.1
