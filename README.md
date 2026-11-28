@@ -4,7 +4,7 @@
 
 > The LLM never writes executable SQL. It produces a structured **Query Spec**; a deterministic builder compiles that into SQL. This one decision is what makes the system safe, auditable and governable.
 
-Status: **Phase 0: Data foundation** ✅ · **Phase 1: API + auth + catalog** ✅
+Status: **Phase 0: Data foundation** ✅ · **Phase 1: API + auth + catalog** ✅ · **Phase 2: Query engine** ✅
 
 ---
 
@@ -157,12 +157,45 @@ pytest -v                             # unit + integration tests
 - Security headers on every response, no stack traces to clients, and CORS restricted to the frontend origin.
 - **Sync psycopg with a connection pool:** psycopg's async mode doesn't work with Windows' default event loop. The pool re-checks connections after Neon's scale-to-zero, and prepared statements are disabled for Neon's PgBouncer.
 
+## Phase 2: Query engine
+
+```
+QuerySpec (JSON) ──► compiler ──► SQL + bound params ──► sqlglot validator ──► run as dataport_reader
+   no SQL inside      catalog-only identifiers            independent re-check    read-only role
+                      policy injected                      fails closed            statement timeout
+```
+
+**Two independent safety layers**
+1. **The compiler** (`app/query/compiler.py`) is safe by construction. It takes table and column names only from the catalog, sends every value as a typed bound parameter, and injects domain scoping, row-level predicates and PII masking that a spec cannot remove. Joins are many-to-one only.
+2. **The validator** (`app/query/validator.py`) doesn't trust the compiler. It parses the final SQL with sqlglot and requires exactly one SELECT over the expected `warehouse` tables with an integer LIMIT within the role cap. No DML/DDL, `SELECT INTO`, subqueries, CTEs, UNION or `*` are allowed, and unknown functions are rejected (`pg_sleep`, `pg_read_file`, …). Anything it can't parse is rejected.
+
+**PII masking:** `'pii_' || left(hex(HMAC-SHA256(value, key)), 16)`. It's deterministic, so the same customer gives the same token across extracts and you can still match or deduplicate, but it can't be reversed without the server key. The key is set per transaction with `set_config(..., true)` and never appears in SQL text or logs. Users without a PII grant also can't **filter or sort** on PII columns, which blocks "guess the phone number" probing.
+
+**Approvals** are needed for restricted datasets, unmasked PII, and more than `APPROVAL_ROW_THRESHOLD` rows. Rows are counted with a **bounded COUNT** (it stops at the cap + 1, under a statement timeout) rather than EXPLAIN guesses.
+
+| Method | Path | Step |
+|---|---|---|
+| POST | `/api/query/compile` | 7: spec → SQL, plain-language summary, warnings (no data read) |
+| POST | `/api/query/preview` | 8: SQL + bounded row count + first 20 rows + approval decision |
+
+Try it in `/docs` → `POST /api/query/preview`:
+```json
+{
+  "dataset": "invoices", "joins": ["vendors"],
+  "select": ["invoice_number", "vendors.vendor_name", "vendors.contact_phone", "total_amount", "status"],
+  "filters": [{"column": "status", "op": "in", "values": ["overdue", "disputed"]},
+              {"column": "total_amount", "op": "gte", "values": ["5 lakh"]}],
+  "time_range": {"preset": "current_fy"},
+  "sort": [{"column": "total_amount", "direction": "desc"}]
+}
+```
+
 ## Roadmap
 | Phase | Deliverable |
 |---|---|
 | **P0** ✅ | Data foundation |
 | **P1** ✅ | FastAPI, JWT auth (analyst / approver / admin), catalog API |
-| P2 | Query Spec → SQL builder (sqlglot AST) → validator → policy → preview |
+| **P2** ✅ | Query Spec → compiler → sqlglot validator → policy → bounded count + preview |
 | P3 | React UI: chat + review/edit screen |
 | P4 | LangGraph: NL → Query Spec, filter resolver, SQL explainer, Confirm/Approve interrupts |
 | P5 | Worker, CSV export, email via Mailpit, approvals, audit |

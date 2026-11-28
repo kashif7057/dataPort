@@ -37,7 +37,7 @@ def main() -> None:
             "ALTER DEFAULT PRIVILEGES IN SCHEMA warehouse GRANT SELECT ON TABLES TO {r}",
             "ALTER ROLE {r} SET default_transaction_read_only = on",
             "ALTER ROLE {r} SET statement_timeout = '120s'",
-            "ALTER ROLE {r} SET search_path = warehouse",
+            "ALTER ROLE {r} SET search_path = warehouse, public",   # public: pgcrypto hmac()
         ]:
             conn.execute(sql.SQL(stmt).format(r=sql.Identifier(ROLE), db=sql.Identifier(dbname)))
     print(f"Role {ROLE} is ready: SELECT-only on warehouse, read-only transactions, 120s statement timeout.")

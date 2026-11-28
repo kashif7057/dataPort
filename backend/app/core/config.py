@@ -32,6 +32,11 @@ class Settings:
     login_max_failures: int = 5             # per email + IP ...
     login_lockout_minutes: int = 15         # ... within this window
     db_pool_max: int = 10
+    reader_database_url: str = ""           # dataport_reader role: runs previews and extracts
+    pii_hmac_key: str = ""                  # secret for HMAC masking of PII
+    approval_row_threshold: int = 50_000    # more rows than this -> needs an approver
+    preview_rows: int = 20
+    preview_timeout_ms: int = 8_000
 
 
 @lru_cache
@@ -39,8 +44,14 @@ def get_settings() -> Settings:
     secret = _require("JWT_SECRET")
     if len(secret) < 32:
         raise RuntimeError("JWT_SECRET must be at least 32 characters.")
+    pii_key = _require("PII_HMAC_KEY")
+    if len(pii_key) < 32:
+        raise RuntimeError("PII_HMAC_KEY must be at least 32 characters.")
     return Settings(
         database_url=_require("DATABASE_URL"),
+        reader_database_url=_require("READER_DATABASE_URL"),
+        pii_hmac_key=pii_key,
+        approval_row_threshold=int(os.getenv("APPROVAL_ROW_THRESHOLD", "50000")),
         jwt_secret=secret,
         jwt_expire_minutes=int(os.getenv("JWT_EXPIRE_MINUTES", "60")),
         cors_origins=[o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",") if o.strip()],

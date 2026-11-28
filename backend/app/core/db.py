@@ -18,27 +18,45 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
 _pool: ConnectionPool | None = None
+_reader_pool: ConnectionPool | None = None   # dataport_reader: SELECT-only on warehouse, read-only
 
 
-def open_pool(url: str, max_size: int = 10) -> None:
-    global _pool
-    _pool = ConnectionPool(
+def _make_pool(url: str, name: str, max_size: int) -> ConnectionPool:
+    pool = ConnectionPool(
         url,
         min_size=1,
         max_size=max_size,
         kwargs={"row_factory": dict_row, "autocommit": True, "prepare_threshold": None},
         check=ConnectionPool.check_connection,
-        name="dataport-api",
+        name=name,
         open=True,
     )
-    _pool.wait(timeout=30)
+    pool.wait(timeout=30)
+    return pool
+
+
+def open_pool(url: str, max_size: int = 10, reader_url: str | None = None) -> None:
+    global _pool, _reader_pool
+    _pool = _make_pool(url, "dataport-api", max_size)
+    if reader_url:
+        _reader_pool = _make_pool(reader_url, "dataport-reader", max(2, max_size // 2))
 
 
 def close_pool() -> None:
-    global _pool
-    if _pool is not None:
-        _pool.close()
-        _pool = None
+    global _pool, _reader_pool
+    for p in (_pool, _reader_pool):
+        if p is not None:
+            p.close()
+    _pool = _reader_pool = None
+
+
+def get_reader_conn() -> Iterator[Connection]:
+    """Connection as dataport_reader. All user-driven warehouse queries run here, never on
+    the owner connection: least privilege even if everything else failed."""
+    if _reader_pool is None:
+        raise RuntimeError("Reader pool is not open")
+    with _reader_pool.connection() as conn:
+        yield conn
 
 
 def get_conn() -> Iterator[Connection]:

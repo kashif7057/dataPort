@@ -3,11 +3,11 @@ datasets outside the user's domains behave exactly like datasets that don't exis
 from __future__ import annotations
 
 import re
-from datetime import date, datetime
-from decimal import Decimal, InvalidOperation
 
 from psycopg import Connection
 
+from ..query.values import parse_date as _parse_date
+from ..query.values import parse_number as _parse_number
 from .users import CurrentUser
 
 MAX_SUGGESTIONS = 3
@@ -135,36 +135,6 @@ def _like_prefix(q: str) -> str:
 
 
 # ---------------------------------------------------------------- verification (Step 5)
-_DATE_FORMATS = ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%d %b %Y", "%d %B %Y")
-
-
-def _parse_date(raw: str) -> date | None:
-    for fmt in _DATE_FORMATS:
-        try:
-            return datetime.strptime(raw.strip(), fmt).date()
-        except ValueError:
-            continue
-    return None
-
-
-def _parse_number(raw: str) -> Decimal | None:
-    cleaned = raw.strip().replace(",", "").replace("₹", "").replace("INR", "").strip()
-    multipliers = {"k": Decimal(1_000), "l": Decimal(1_00_000), "lakh": Decimal(1_00_000),
-                   "lakhs": Decimal(1_00_000), "cr": Decimal(1_00_00_000), "crore": Decimal(1_00_00_000)}
-    m = re.fullmatch(r"(-?\d+(?:\.\d+)?)\s*([a-zA-Z]*)", cleaned)
-    if not m:
-        return None
-    try:
-        number = Decimal(m.group(1))
-    except InvalidOperation:
-        return None
-    unit = m.group(2).lower()
-    if unit and unit not in multipliers:
-        return None
-    value = number * multipliers.get(unit, Decimal(1))
-    return value.quantize(Decimal(1)) if value == value.to_integral_value() else value.normalize()
-
-
 def verify_values(conn: Connection, column: dict, values: list[str], allowed: list[str] | None) -> list[dict]:
     """Deterministic filter verification. Each result has a status:
     exact | corrected | suggestions | not_found | valid | invalid | unchecked."""

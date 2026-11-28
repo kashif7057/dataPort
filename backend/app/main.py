@@ -12,7 +12,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from .api import auth, catalog
+from .api import auth, catalog, query
 from .core import db
 from .core.config import get_settings
 
@@ -23,7 +23,7 @@ log = logging.getLogger("dataport")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
-    db.open_pool(settings.database_url, settings.db_pool_max)
+    db.open_pool(settings.database_url, settings.db_pool_max, settings.reader_database_url)
     log.info("Database pool open")
     yield
     db.close_pool()
@@ -33,7 +33,7 @@ def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(
         title="DataPort API",
-        version="0.1.0",
+        version="0.2.0",
         description="Self-service data extracts: natural language -> Query Spec -> governed SQL -> emailed extract.",
         lifespan=lifespan,
     )
@@ -68,6 +68,7 @@ def create_app() -> FastAPI:
 
     app.include_router(auth.router)
     app.include_router(catalog.router)
+    app.include_router(query.router)
     return app
 
 
