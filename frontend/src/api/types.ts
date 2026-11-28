@@ -1,0 +1,149 @@
+// Mirrors the FastAPI response models (backend/app/schemas.py, app/api/query.py).
+
+export type Role = "analyst" | "approver" | "admin";
+
+export interface User {
+  user_id: string;
+  email: string;
+  full_name: string;
+  role: Role;
+  domains: { code: string; name: string }[];
+}
+
+export interface Domain {
+  code: string;
+  name: string;
+  description: string;
+  dataset_count: number;
+}
+
+export interface DatasetSummary {
+  code: string;
+  name: string;
+  description: string;
+  domain: string;
+  domain_name: string;
+  owner: string;
+  source_system: string;
+  refresh_frequency: string;
+  sensitivity_level: "internal" | "confidential" | "restricted";
+  default_date_column: string | null;
+  row_count: number | null;
+  column_count: number;
+  stats_refreshed_at: string | null;
+}
+
+export interface Column {
+  name: string;
+  display_name: string;
+  description: string;
+  data_type: string;
+  is_dimension: boolean;
+  is_measure: boolean;
+  is_date: boolean;
+  is_pii: boolean;
+  is_identifier: boolean;
+  format_regex: string | null;
+  unit: string | null;
+  synonyms: string[];
+  cardinality: number | null;
+  null_fraction: number | null;
+  sample_values: string[] | null;
+  has_value_list: boolean;
+}
+
+export interface Join {
+  join_id: number;
+  to_dataset: string;
+  to_dataset_name: string;
+  from_column: string;
+  to_column: string;
+  cardinality: string;
+  description: string;
+}
+
+export interface DatasetDetail extends DatasetSummary {
+  columns: Column[];
+  joins: Join[];
+}
+
+export interface ValueOption {
+  value: string;
+  frequency: number;
+  score: number;
+}
+
+export type VerifyStatus = "exact" | "corrected" | "suggestions" | "not_found" | "valid" | "invalid" | "unchecked";
+
+export interface VerifyResult {
+  input: string;
+  status: VerifyStatus;
+  value: string | null;
+  suggestions: string[];
+  message: string | null;
+}
+
+// ---- Query Spec (backend/app/query/spec.py)
+export type FilterOp =
+  | "eq" | "neq" | "in" | "not_in" | "between" | "gte" | "lte" | "gt" | "lt"
+  | "contains" | "is_null" | "not_null";
+
+export interface SpecFilter {
+  column: string;
+  op: FilterOp;
+  values: string[];
+}
+
+export type TimePreset =
+  | "last_7d" | "last_30d" | "prev_month" | "current_month" | "current_quarter"
+  | "prev_quarter" | "current_fy" | "prev_fy" | "custom";
+
+export interface TimeRange {
+  column?: string | null;
+  preset: TimePreset;
+  start?: string | null;
+  end?: string | null;
+}
+
+export interface QuerySpec {
+  spec_version: 1;
+  dataset: string;
+  joins: string[];
+  select: string[];
+  filters: SpecFilter[];
+  time_range: TimeRange | null;
+  sort: { column: string; direction: "asc" | "desc" }[];
+  row_cap: number;
+  output: "csv" | "xlsx";
+}
+
+export interface OutputColumn {
+  header: string;
+  dataset: string;
+  column: string;
+  masked: boolean;
+}
+
+export interface CompileResult {
+  sql: string;
+  spec_hash: string;
+  sql_hash: string;
+  columns: OutputColumn[];
+  datasets: string[];
+  summary: string[];
+  warnings: string[];
+  row_cap: number;
+  time_window: [string, string] | null;
+  approval_reasons: string[];
+}
+
+export interface PreviewResult extends CompileResult {
+  rows: (string | number | boolean | null)[][];
+  row_estimate: { count: number | null; exceeds_cap: boolean; timed_out: boolean };
+  needs_approval: boolean;
+}
+
+export interface FieldIssue {
+  field: string;
+  message: string;
+}

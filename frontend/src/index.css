@@ -1,0 +1,48 @@
+@import "tailwindcss";
+
+/* DataPort palette: 60% Midnight Black, 30% Electric Blue, 10% Sunset Orange */
+@theme {
+  --color-ink: #0a0a12;          /* page background */
+  --color-surface: #0e121b;      /* cards, panels */
+  --color-raised: #141a26;       /* inputs, hover */
+  --color-line: #1c2230;         /* borders */
+  --color-line-strong: #2a3246;
+  --color-blue: #3b6cf5;
+  --color-blue-light: #5594fb;
+  --color-orange: #ff7a1a;
+  --color-muted: #8a8f98;
+  --color-faint: #5b6170;
+  --color-ok: #34c38f;
+  --color-warn: #f5b942;
+  --color-bad: #f26d6d;
+
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-serif: "Instrument Serif", Georgia, serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
+}
+
+@layer base {
+  html, body, #root { height: 100%; }
+  body {
+    @apply bg-ink text-white font-sans antialiased;
+    font-feature-settings: "cv11", "ss01";
+  }
+  ::selection { background: color-mix(in srgb, var(--color-blue) 45%, transparent); }
+  * { scrollbar-width: thin; scrollbar-color: var(--color-line-strong) transparent; }
+  input, select, textarea, button { font: inherit; color: inherit; }
+}
+
+@layer components {
+  .card { @apply rounded-2xl border border-line bg-surface; }
+  .field {
+    @apply w-full rounded-lg border border-line bg-raised px-3 py-2 text-sm text-white
+           placeholder:text-faint outline-none transition
+           focus:border-blue focus:ring-2 focus:ring-blue/25;
+  }
+  .label { @apply mb-1.5 block text-xs font-medium tracking-wide text-muted uppercase; }
+  .glow {
+    background:
+      radial-gradient(60% 50% at 15% 0%, color-mix(in srgb, var(--color-blue) 22%, transparent), transparent 70%),
+      radial-gradient(40% 35% at 95% 10%, color-mix(in srgb, var(--color-orange) 14%, transparent), transparent 70%);
+  }
+}

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 
+import psycopg
 from psycopg import Connection
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
@@ -22,6 +23,11 @@ _reader_pool: ConnectionPool | None = None   # dataport_reader: SELECT-only on w
 
 
 def _make_pool(url: str, name: str, max_size: int) -> ConnectionPool:
+    # Fail fast with the real reason (bad host/password) instead of a 30 s pool timeout.
+    try:
+        psycopg.connect(url, connect_timeout=15).close()
+    except psycopg.OperationalError as e:
+        raise RuntimeError(f"Cannot connect for pool '{name}': {e}") from None
     pool = ConnectionPool(
         url,
         min_size=1,

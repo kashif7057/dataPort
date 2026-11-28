@@ -4,7 +4,9 @@
 
 > The LLM never writes executable SQL. It produces a structured **Query Spec**; a deterministic builder compiles that into SQL. This one decision is what makes the system safe, auditable and governable.
 
-Status: **Phase 0: Data foundation** ✅ · **Phase 1: API + auth + catalog** ✅ · **Phase 2: Query engine** ✅
+![DataPort workspace](docs/screenshots/workspace.png)
+
+Status: **Phase 0: Data foundation** ✅ · **Phase 1: API + auth + catalog** ✅ · **Phase 2: Query engine** ✅ · **Phase 3: Web app** ✅
 
 ---
 
@@ -190,13 +192,39 @@ Try it in `/docs` → `POST /api/query/preview`:
 }
 ```
 
+## Phase 3: Web app
+
+React 19 + TypeScript + Vite + Tailwind v4, in the brand palette (Midnight Black `#0A0A12`, Electric Blue `#3B6CF5`, Sunset Orange `#FF7A1A`).
+
+```powershell
+# terminal 1: API
+cd backend; .venv\Scripts\activate; uvicorn app.main:app --reload
+# terminal 2: web
+cd frontend; npm install; npm run dev        # -> http://localhost:5173
+```
+The Vite dev server proxies `/api` to FastAPI, so the browser sees a single origin and no CORS setup is needed.
+
+| Screen | What it does |
+|---|---|
+| Sign in | Demo account picker; JWT kept in memory + sessionStorage (per tab) |
+| Dataset browser | Domain tabs → dataset cards with sensitivity, rows, owner, refresh |
+| Columns | Search by business words or synonyms, PII/date/amount badges, sample values, add related datasets (many-to-one joins) |
+| Filters | Autocomplete from the distinct-value index; **"Did you mean Kerala?"** on typos; amounts like `5 lakh` / `1.2 cr` parsed and shown as ₹ |
+| Time period | Indian FY presets (This FY, Last quarter, …) or custom range on any date column |
+| Review | Plain-language summary, **live SQL** (recompiled 350 ms after each edit), approval badge with reasons, preview of the first 20 real rows with masked PII |
+| Assistant | Chat layout; connected to LangGraph in Phase 4 |
+
+<p>
+<img src="docs/screenshots/did-you-mean.png" width="49%"> <img src="docs/screenshots/pii-masked.png" width="49%">
+</p>
+
 ## Roadmap
 | Phase | Deliverable |
 |---|---|
 | **P0** ✅ | Data foundation |
 | **P1** ✅ | FastAPI, JWT auth (analyst / approver / admin), catalog API |
 | **P2** ✅ | Query Spec → compiler → sqlglot validator → policy → bounded count + preview |
-| P3 | React UI: chat + review/edit screen |
+| **P3** ✅ | React UI: dataset browser, request editor, live SQL, preview, approval badge, chat layout |
 | P4 | LangGraph: NL → Query Spec, filter resolver, SQL explainer, Confirm/Approve interrupts |
 | P5 | Worker, CSV export, email via Mailpit, approvals, audit |
 | P6 | Eval harness, diagrams, demo video |

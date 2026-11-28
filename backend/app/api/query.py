@@ -63,7 +63,7 @@ def _prepare(conn, user, spec: QuerySpec) -> svc.Prepared:
     try:
         return svc.prepare(conn, user, spec)
     except SpecError as e:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+        raise HTTPException(422,
                             detail=[{"field": i.field, "message": i.message} for i in e.issues]) from None
     except SqlRejected as e:
         # Should be impossible: the compiler produced SQL the independent validator refused.
@@ -71,7 +71,7 @@ def _prepare(conn, user, spec: QuerySpec) -> svc.Prepared:
         log.error("Validator rejected compiled SQL for user %s: %s", user.email, e)
         audit.record(conn, "query.validator_rejected", actor_id=user.user_id, actor_email=user.email,
                      details={"reason": str(e), "spec": spec.model_dump(mode="json")})
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+        raise HTTPException(422,
                             detail=[{"field": "spec", "message": "Query rejected by the safety validator"}]) from None
 
 
