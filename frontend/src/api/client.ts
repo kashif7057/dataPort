@@ -1,4 +1,5 @@
 import type {
+  AdminUser, ColumnPatch, Visibility, DataRequest, DataRequestIn, DataRequestStatus, DatasetPatch, HistoryEntry,
   ChatTurn, CompileResult, ExtractRequest, DatasetDetail, DatasetSummary, Domain, FieldIssue, PreviewResult, QuerySpec, User,
   ValueOption, VerifyResult,
 } from "./types";
@@ -56,6 +57,26 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 const post = <T>(path: string, body: unknown) => request<T>(path, { method: "POST", body: JSON.stringify(body) });
+const patch = <T>(path: string, body: unknown) => request<T>(path, { method: "PATCH", body: JSON.stringify(body) });
+
+/** Authenticated file download: fetch with the bearer token, then save the blob. */
+async function saveFile(path: string, fallbackName: string) {
+  const headers = new Headers();
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  const res = await fetch(path, { headers });
+  if (!res.ok) {
+    let msg = `${res.status}`;
+    try { msg = (await res.json()).detail ?? msg; } catch { /* ignore */ }
+    throw new ApiError(res.status, msg);
+  }
+  const name = /filename="?([^";]+)"?/.exec(res.headers.get("Content-Disposition") ?? "")?.[1] ?? fallbackName;
+  const url = URL.createObjectURL(await res.blob());
+  const a = Object.assign(document.createElement("a"), { href: url, download: name });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
 
 export const api = {
   login: (email: string, password: string) =>
@@ -96,23 +117,25 @@ export const api = {
   approve: (id: string, note?: string) => post<ExtractRequest>(`/api/requests/${id}/approve`, { note: note || null }),
   reject: (id: string, note: string) => post<ExtractRequest>(`/api/requests/${id}/reject`, { note }),
   cancel: (id: string) => post<ExtractRequest>(`/api/requests/${id}/cancel`, {}),
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  insights: () => request<any>("/api/admin/insights"),
 
-  /** Authenticated download: fetch with the bearer token, then save the blob. */
-  async download(id: string, fallbackName: string) {
-    const headers = new Headers();
-    if (token) headers.set("Authorization", `Bearer ${token}`);
-    const res = await fetch(`/api/requests/${id}/download`, { headers });
-    if (!res.ok) {
-      let msg = `${res.status}`;
-      try { msg = (await res.json()).detail ?? msg; } catch { /* ignore */ }
-      throw new ApiError(res.status, msg);
-    }
-    const name = /filename="?([^";]+)"?/.exec(res.headers.get("Content-Disposition") ?? "")?.[1] ?? fallbackName;
-    const url = URL.createObjectURL(await res.blob());
-    const a = Object.assign(document.createElement("a"), { href: url, download: name });
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 2000);
-  },
+  download: (id: string, fallbackName: string) => saveFile(`/api/requests/${id}/download`, fallbackName),
+
+  // new-data requests (any data user) and the admin console
+  createDataRequest: (body: DataRequestIn) => post<DataRequest>("/api/dataset-requests", body),
+  myDataRequests: () => request<DataRequest[]>("/api/dataset-requests"),
+  allDataRequests: () => request<DataRequest[]>("/api/admin/dataset-requests"),
+  updateDataRequest: (id: number, status: DataRequestStatus, admin_note: string | null) =>
+    patch<DataRequest>(`/api/admin/dataset-requests/${id}`, { status, admin_note }),
+  adminUsers: () => request<AdminUser[]>("/api/admin/users"),
+  userVisibility: (userId: string) => request<Visibility[]>(`/api/admin/users/${userId}/visibility`),
+  catalogHistory: () => request<HistoryEntry[]>("/api/admin/catalog/history"),
+  patchDataset: (code: string, body: DatasetPatch) =>
+    patch<{ changed: string[] }>(`/api/admin/catalog/datasets/${encodeURIComponent(code)}`, body),
+  patchColumn: (code: string, column: string, body: ColumnPatch) =>
+    patch<{ changed: string[]; stats_refresh_queued?: boolean }>(
+      `/api/admin/catalog/datasets/${encodeURIComponent(code)}/columns/${encodeURIComponent(column)}`, body),
+  refreshStats: () => post<{ queued: boolean }>("/api/admin/catalog/refresh-stats", {}),
+  exportCatalog: () => saveFile("/api/admin/catalog/export", "catalog.yaml"),
 };

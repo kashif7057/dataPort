@@ -17,7 +17,7 @@ from ..query.compiler import SpecError
 from ..query.spec import QuerySpec
 from ..query.validator import SqlRejected
 from ..services import requests as rsvc
-from .deps import DB, AppSettings, User
+from .deps import DB, AppSettings, DataUser, User
 
 router = APIRouter(prefix="/api", tags=["requests"])
 Reader = Annotated[Connection, Depends(get_reader_conn)]
@@ -85,7 +85,7 @@ def _call(fn, *args, **kwargs):
 
 
 @router.post("/requests", response_model=RequestOut, status_code=201, summary="Submit an extract request")
-def submit(body: SubmitIn, user: User, conn: DB, reader: Reader, settings: AppSettings):
+def submit(body: SubmitIn, user: DataUser, conn: DB, reader: Reader, settings: AppSettings):
     try:
         req = _call(rsvc.submit, conn, reader, user, settings, body.spec, nl_query=body.nl_query, thread_id=body.thread_id)
     except SpecError as e:

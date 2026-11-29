@@ -17,7 +17,7 @@ from ..query.compiler import SpecError
 from ..query.spec import QuerySpec
 from ..services import audit
 from ..services import requests as rsvc
-from .deps import DB, AppSettings, User
+from .deps import DB, AppSettings, DataUser as User
 
 Reader = Annotated[Connection, Depends(get_reader_conn)]
 

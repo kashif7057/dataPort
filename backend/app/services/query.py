@@ -18,7 +18,7 @@ from ..query.validator import validate_sql
 from .users import CurrentUser
 
 
-def load_policy(conn: Connection, user: CurrentUser) -> UserPolicy:
+def load_policy(conn: Connection, user: CurrentUser, *, unmask_approved: bool = False) -> UserPolicy:
     rows = conn.execute(
         """SELECT d.code, p.column_name, p.allowed_values
              FROM app.row_level_policy p JOIN catalog.dataset d USING (dataset_id)
@@ -32,8 +32,8 @@ def load_policy(conn: Connection, user: CurrentUser) -> UserPolicy:
     ).fetchall()
     return UserPolicy(
         user_id=str(user.user_id), role=user.role, domain_ids=user.domain_ids,
-        row_filters={(r["code"], r["column_name"]): tuple(r["allowed_values"]) for r in rows},
-        pii_datasets=frozenset(r["code"] for r in pii),
+        row_filters={(r["code"], r["column_name"]): tuple(str(v) for v in r["allowed_values"]) for r in rows},
+        pii_datasets=frozenset(r["code"] for r in pii), unmask_approved=unmask_approved,
     )
 
 
@@ -45,9 +45,11 @@ class Prepared:
     sql_hash: str
 
 
-def prepare(conn: Connection, user: CurrentUser, spec: QuerySpec, today: date | None = None) -> Prepared:
+def prepare(conn: Connection, user: CurrentUser, spec: QuerySpec, today: date | None = None,
+            *, unmask_approved: bool = False) -> Prepared:
     """Compile (raises SpecError) and validate (raises SqlRejected)."""
-    compiled = compile_spec(spec, snapshot_cache.get(conn), load_policy(conn, user), today=today)
+    policy = load_policy(conn, user, unmask_approved=unmask_approved)
+    compiled = compile_spec(spec, snapshot_cache.get(conn), policy, today=today)
     display = render_sql(compiled.sql, compiled.params)
     validate_sql(display, set(compiled.tables), compiled.row_cap)
     return Prepared(compiled=compiled, display_sql=display, spec_hash=spec.spec_hash(),
@@ -114,6 +116,8 @@ def preview_rows(reader: Connection, compiled: CompiledQuery, settings: Settings
 
 
 def approval_reasons(compiled: CompiledQuery, estimate: RowEstimate | None, settings: Settings) -> list[str]:
+    if compiled.self_approved:          # domain owners (approvers) approve their own domain's extracts
+        return []
     reasons = list(compiled.approval_reasons)
     if estimate is not None:
         if estimate.timed_out:

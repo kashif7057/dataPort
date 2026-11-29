@@ -78,6 +78,9 @@ class QuerySpec(BaseModel):
     filters: list[Filter] = Field(default_factory=list, max_length=30)
     time_range: TimeRange | None = None
     sort: list[SortKey] = Field(default_factory=list, max_length=5)
+    unmask: list[str] = Field(default_factory=list, max_length=20,
+                              description="Selected personal-data columns the requester asks to receive unmasked. "
+                                          "Without a PII grant this needs approval; until approved they stay masked.")
     row_cap: int = Field(default=100_000, ge=1, le=1_000_000)
     output: Literal["csv", "xlsx"] = "csv"
 

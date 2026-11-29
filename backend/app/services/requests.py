@@ -85,12 +85,12 @@ def notify(conn: Connection, settings: Settings, kind: str, req: dict, recipient
 
 
 def approvers_for(conn: Connection, req: dict) -> list[dict]:
-    """Approvers/admins who can see the request's domain, never the requester."""
+    """Approvers of the request's domain, never the requester. (Platform admins don't approve
+    data access: they manage metadata.)"""
     return conn.execute(
         """SELECT DISTINCT u.user_id, u.email FROM app.users u
-             LEFT JOIN app.user_domain_access a ON a.user_id = u.user_id
-            WHERE u.is_active AND u.user_id <> %s
-              AND (u.role = 'admin' OR (u.role = 'approver' AND a.domain_id = %s))""",
+             JOIN app.user_domain_access a ON a.user_id = u.user_id
+            WHERE u.is_active AND u.user_id <> %s AND u.role = 'approver' AND a.domain_id = %s""",
         (req["requested_by"], req["domain_id"]),
     ).fetchall()
 
@@ -109,6 +109,10 @@ def submit(conn: Connection, reader: Connection, user: CurrentUser, settings: Se
     base = prepared.compiled.datasets[0]
     ds = conn.execute("SELECT dataset_id, domain_id FROM catalog.dataset WHERE code = %s", (base,)).fetchone()
     status = "pending_approval" if reasons else "queued"
+    if reasons and not approvers_for(conn, {"requested_by": user.user_id, "domain_id": ds["domain_id"]}):
+        # don't create a request that nobody is allowed to approve (requesters never approve their own)
+        raise RequestError(409, "This request needs approval, but no other approver is set up for this domain. "
+                                "Remove the reason (e.g. the unmasked columns or the row count) or ask an admin to add an approver.")
 
     row = conn.execute(
         """INSERT INTO app.extract_request
@@ -139,7 +143,7 @@ def list_mine(conn: Connection, user: CurrentUser, limit: int = 50) -> list[dict
 
 
 def list_pending_approvals(conn: Connection, user: CurrentUser) -> list[dict]:
-    if user.role not in ("approver", "admin"):
+    if user.role != "approver":
         return []
     return conn.execute(
         _SELECT + """ WHERE r.status = 'pending_approval' AND r.requested_by <> %s AND r.domain_id = ANY(%s)
@@ -154,7 +158,7 @@ def get_visible(conn: Connection, user: CurrentUser, request_id: str) -> dict:
     except ValueError:
         req = None
     if req and (req["requested_by"] == user.user_id
-                or (user.role in ("approver", "admin") and req["domain_id"] in user.domain_ids)):
+                or (user.role == "approver" and req["domain_id"] in user.domain_ids)):
         return req
     raise RequestError(404, "Request not found")
 
@@ -168,7 +172,7 @@ def events(conn: Connection, request_id: Any) -> list[dict]:
 
 # ---------------------------------------------------------------- approve / reject / cancel
 def _approver_check(user: CurrentUser, req: dict) -> None:
-    if user.role not in ("approver", "admin"):
+    if user.role != "approver":
         raise RequestError(403, "Only approvers can review requests")
     if req["requested_by"] == user.user_id:
         raise RequestError(403, "You cannot approve your own request")   # separation of duties

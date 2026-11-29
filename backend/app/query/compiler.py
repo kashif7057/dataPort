@@ -36,6 +36,12 @@ class UserPolicy:
     domain_ids: frozenset[int]
     row_filters: dict[tuple[str, str], tuple[str, ...]] = field(default_factory=dict)  # (dataset, column) -> allowed
     pii_datasets: frozenset[str] = frozenset()                                        # unmasked PII allowed
+    unmask_approved: bool = False     # the worker sets this for an approved request that asked for unmasked columns
+
+    @property
+    def is_domain_owner(self) -> bool:
+        """Approvers own their domains: their requests need no approval and they may unmask its PII."""
+        return self.role == "approver"
 
 
 @dataclass(frozen=True)
@@ -67,6 +73,7 @@ class CompiledQuery:
     tables: list[str]                        # schema.table used, for the validator allowlist
     row_cap: int
     approval_reasons: list[str]
+    self_approved: bool                      # requester owns the domain: no approval step
     summary: list[str]                       # plain-language description of what will be extracted
     warnings: list[str]
     time_window: tuple[date, date] | None    # inclusive
@@ -136,6 +143,7 @@ class _Compiler:
         self.params: dict[str, Any] = {}
         self.aliases: dict[str, str] = {}            # dataset code -> t0, t1 ...
         self.base: DatasetInfo | None = None
+        self.unmask: set[tuple[str, str]] = set()    # (dataset, column) asked to be unmasked
 
     # -- utilities ------------------------------------------------------
     def err(self, fld: str, msg: str) -> None:
@@ -173,8 +181,39 @@ class _Compiler:
     def expr(self, ds: DatasetInfo, col: ColumnInfo) -> str:
         return f"{self.aliases[ds.code]}.{quote_ident(col.name)}"
 
+    def entitled(self, ds: DatasetInfo) -> bool:
+        return ds.code in self.policy.pii_datasets
+
     def pii_hidden(self, ds: DatasetInfo, col: ColumnInfo) -> bool:
-        return col.is_pii and ds.code not in self.policy.pii_datasets
+        if not col.is_pii or self.entitled(ds):
+            return False
+        if (ds.code, col.name) in self.unmask and (self.policy.unmask_approved or self.policy.is_domain_owner):
+            return False
+        return True
+
+    def resolve_unmask(self) -> list[str]:
+        """Validate spec.unmask; return display names that need an approver to unmask."""
+        selected = set()
+        for ref in self.spec.select:
+            selected.add(ref if "." in ref else f"{self.spec.dataset}.{ref}")
+        needs = []
+        for i, ref in enumerate(self.spec.unmask):
+            fld = f"unmask[{i}]"
+            full = ref if "." in ref else f"{self.spec.dataset}.{ref}"
+            if full not in selected:
+                self.err(fld, f"'{ref}' must also be selected")
+                continue
+            r = self.resolve(ref, fld)
+            if r is None:
+                continue
+            ds, col = r
+            if not col.is_pii:
+                self.err(fld, f"{col.display_name} is not personal data; it is never masked")
+                continue
+            self.unmask.add((ds.code, col.name))
+            if not self.entitled(ds) and not self.policy.is_domain_owner:
+                needs.append(col.display_name)
+        return needs
 
     # -- sections --------------------------------------------------------
     def from_clause(self) -> list[str]:
@@ -349,6 +388,7 @@ class _Compiler:
     # -- main ------------------------------------------------------------
     def compile(self) -> CompiledQuery:
         from_lines = self.from_clause()
+        unmask_needs = self.resolve_unmask() if self.base is not None else []
         outputs, select_exprs = self.select_clause()
         where = [w for i, f in enumerate(self.spec.filters) if (w := self.filter_clause(f, i))]
         time_sql, window = self.time_clause()
@@ -372,17 +412,21 @@ class _Compiler:
         sql += f"\n{order}\nLIMIT {int(row_cap)}"
 
         used = [self.snap.datasets[c] for c in self.aliases]
+        # A PII grant or owning the domain is itself the approval for personal data; only extra asks need one.
         reasons = [f"Uses restricted dataset '{d.name}'" for d in used if d.sensitivity_level == "restricted"]
-        unmasked = [o.header for o in outputs
-                    if not o.masked and self.snap.datasets[o.dataset].columns[o.column].is_pii]
-        if unmasked:
-            reasons.append("Includes unmasked personal data: " + ", ".join(unmasked))
+        if unmask_needs:
+            reasons.append("Asks for unmasked personal data: " + ", ".join(unmask_needs))
+            if not self.policy.unmask_approved:
+                self.summary.append("Unmasked once approved: " + ", ".join(unmask_needs))
+        owner = self.policy.is_domain_owner
+        if owner:
+            reasons = []
         self.summary.append(f"At most {row_cap:,} rows")
 
         return CompiledQuery(
             sql=sql, params=self.params, columns=outputs, datasets=list(self.aliases),
             tables=[f"{d.physical_schema}.{d.physical_table}" for d in used], row_cap=row_cap,
-            approval_reasons=reasons, summary=self.summary, warnings=self.warnings, time_window=window,
+            approval_reasons=reasons, self_approved=owner, summary=self.summary, warnings=self.warnings, time_window=window,
         )
 
 

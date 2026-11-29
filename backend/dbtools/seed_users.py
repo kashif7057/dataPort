@@ -8,8 +8,10 @@ Password for all demo users comes from DEMO_USER_PASSWORD in .env.
 |-------------------------------|----------|-------------------|-----------------------------------------|
 | analyst@dataport.local        | analyst  | finance           |                                         |
 | analyst.south@dataport.local  | analyst  | finance           | row-level policy: South region only     |
-| approver@dataport.local       | approver | finance, payroll  | sees unmasked vendor PII                |
-| admin@dataport.local          | admin    | all               | sees unmasked PII everywhere            |
+| approver@dataport.local       | approver | finance, payroll  | owns both domains: approves analysts'   |
+|                               |          |                   | requests, self-approves own; vendor PII |
+| admin@dataport.local          | admin    | all (metadata)    | platform admin: catalog, users, data    |
+|                               |          |                   | requests. Cannot preview/extract data.  |
 """
 from __future__ import annotations
 
@@ -35,6 +37,10 @@ ROW_POLICIES = {
         ("vendors", "state"): ("Vendors registered in southern states", None, SOUTH_STATES),
         ("invoices", "cost_centre_id"): ("Invoices booked to South cost centres",
                                          "SELECT cost_centre_id::text FROM warehouse.cost_centres WHERE region = 'South'", None),
+        # found with Admin → Users → "Rows visible": payments had no policy, so the South analyst saw all of them
+        ("payments", "vendor_id"): ("Payments to vendors in southern states",
+                                    "SELECT vendor_id::text FROM warehouse.vendors WHERE state IN "
+                                    "('Kerala', 'Karnataka', 'Tamil Nadu', 'Telangana')", None),
         ("gl_entries", "cost_centre_id"): ("GL lines of South cost centres",
                                            "SELECT cost_centre_id::text FROM warehouse.cost_centres WHERE region = 'South'", None),
     },
@@ -42,7 +48,6 @@ ROW_POLICIES = {
 
 PII_GRANTS = {
     "approver@dataport.local": ["vendors"],
-    "admin@dataport.local": ["vendors", "employees", "payroll"],
 }
 
 
@@ -81,7 +86,7 @@ def main() -> None:
                     (ids[email], column, values, desc, dataset),
                 )
 
-        admin_id = ids["admin@dataport.local"]
+        admin_id = ids["admin@dataport.local"]     # grants are issued by the admin
         for email, datasets in PII_GRANTS.items():
             conn.execute(
                 """INSERT INTO app.pii_entitlement (user_id, dataset_id, granted_by)

@@ -65,11 +65,19 @@ def test_large_extract_needs_approval(client, analyst):
     assert body["row_estimate"]["exceeds_cap"]
 
 
-def test_admin_unmasked_payroll_needs_approval(client, admin):
-    body = client.post("/api/query/preview", headers=admin, json={
+def test_owner_self_approves_restricted_payroll_and_names_stay_masked(client):
+    approver = login(client, "approver@dataport.local")
+    body = client.post("/api/query/preview", headers=approver, json={
         "dataset": "payroll", "joins": ["employees"], "select": ["employees.full_name", "pay_month", "net_pay"],
         "time_range": {"preset": "prev_month"}}).json()
-    assert body["needs_approval"] and not body["columns"][0]["masked"]
+    assert not body["needs_approval"] and body["columns"][0]["masked"]
+
+
+def test_admin_cannot_query_business_data(client, admin):
+    for path in ("/api/query/compile", "/api/query/preview"):
+        r = client.post(path, headers=admin, json={"dataset": "invoices", "select": ["invoice_number"]})
+        assert r.status_code == 403 and "cannot query" in r.text
+    assert client.post("/api/chat/threads", headers=admin, json={}).status_code == 403
 
 
 def test_invalid_spec_lists_all_problems(client, analyst):

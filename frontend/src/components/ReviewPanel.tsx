@@ -15,7 +15,7 @@ function highlight(sql: string): ReactNode[] {
     const i = m.index ?? 0;
     if (i > last) out.push(sql.slice(last, i));
     const [tok, str, ident, word, num] = m;
-    const cls = str ? "text-orange" : ident ? "text-white" : word && KEYWORDS.test(word) ? "text-blue-light font-medium"
+    const cls = str ? "text-orange-ink" : ident ? "text-fg" : word && KEYWORDS.test(word) ? "text-blue-light font-medium"
       : num ? "text-ok" : "text-muted";
     out.push(<span key={i} className={cls}>{tok}</span>);
     last = i + tok.length;
@@ -28,7 +28,7 @@ export function SqlView({ sql }: { sql: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <div className="relative">
-      <button className="absolute top-2 right-2 rounded-md border border-line bg-surface px-2 py-1 text-xs text-muted hover:text-white"
+      <button className="absolute top-2 right-2 rounded-md border border-line bg-surface px-2 py-1 text-xs text-muted hover:text-fg"
         onClick={() => { navigator.clipboard.writeText(sql); setCopied(true); setTimeout(() => setCopied(false), 1500); }}>
         {copied ? "Copied" : "Copy"}
       </button>
@@ -51,7 +51,7 @@ function PreviewTable({ preview, details }: { preview: PreviewResult; details: R
           <tr>
             {preview.columns.map((c, i) => (
               <th key={c.header} className={cx("px-3 py-2.5 font-medium whitespace-nowrap", meta[i]?.is_measure && "text-right")}>
-                <span className="inline-flex items-center gap-1">{c.masked && <Icon name="lock" className="size-3 text-orange" />}{c.header}</span>
+                <span className="inline-flex items-center gap-1">{c.masked && <Icon name="lock" className="size-3 text-orange-ink" />}{c.header}</span>
               </th>
             ))}
           </tr>
@@ -62,7 +62,7 @@ function PreviewTable({ preview, details }: { preview: PreviewResult; details: R
               {row.map((v, i) => (
                 <td key={i} className={cx("px-3 py-2 whitespace-nowrap",
                   meta[i]?.is_measure && "text-right font-mono tabular-nums",
-                  preview.columns[i].masked && "font-mono text-xs text-orange/80",
+                  preview.columns[i].masked && "font-mono text-xs text-orange-ink/80",
                   v === null && "text-faint")}>
                   {v === null ? "—" : meta[i]?.is_measure ? fmtNumber(v as string) : String(v)}
                 </td>
@@ -75,7 +75,12 @@ function PreviewTable({ preview, details }: { preview: PreviewResult; details: R
   );
 }
 
-export function ReviewPanel({ compiled, compiling, preview, previewing, issues, details, onPreview, canPreview, onSubmit, submitting }: {
+export function ReviewPanel({ compiled, compiling, preview, previewing, issues, details, onPreview, canPreview, onSubmit, submitting,
+  base, unmask, onToggleUnmask, isOwner }: {
+  base: string;                              // base dataset code, to build column refs
+  unmask: string[];
+  onToggleUnmask: (ref: string) => void;
+  isOwner: boolean;                          // approvers own their domain: unmasking needs no approval
   compiled: CompileResult | null;
   compiling: boolean;
   preview: PreviewResult | null;
@@ -91,6 +96,8 @@ export function ReviewPanel({ compiled, compiling, preview, previewing, issues, 
   const current = preview ?? compiled;
   const reasons = preview ? preview.approval_reasons : compiled?.approval_reasons ?? [];
   const needsApproval = reasons.length > 0;
+  const refOf = (c: { dataset: string; column: string }) => (c.dataset === base ? c.column : `${c.dataset}.${c.column}`);
+  const piiCols = (current?.columns ?? []).filter((c) => c.masked || unmask.includes(refOf(c)));
 
   return (
     <section className="card overflow-hidden">
@@ -125,10 +132,38 @@ export function ReviewPanel({ compiled, compiling, preview, previewing, issues, 
             ))}
           </ul>
         )}
+        {piiCols.length > 0 && (
+          <div className="mt-4 rounded-xl border border-line bg-raised/50 p-3 text-sm">
+            <p className="flex items-center gap-2 font-medium"><Icon name="lock" className="size-3.5 text-orange-ink" /> Personal data</p>
+            <p className="mt-0.5 text-xs text-muted">
+              {isOwner ? "You own this domain, so you can unmask these columns directly."
+                : "Masked by default. Ask to unmask a column if you need the real values; an approver of this domain must approve the extract."}
+            </p>
+            <ul className="mt-2 space-y-1.5">
+              {piiCols.map((c) => {
+                const ref = refOf(c);
+                const asked = unmask.includes(ref);
+                return (
+                  <li key={ref} className="flex flex-wrap items-center gap-2">
+                    <span className="min-w-0 flex-1 truncate">{c.header.replace(/ \(masked\)$/, "")}</span>
+                    {asked
+                      ? <Badge tone={c.masked ? "orange" : "ok"}>{c.masked ? "Unmasked after approval" : "Unmasked"}</Badge>
+                      : <Badge>Masked</Badge>}
+                    <button onClick={() => onToggleUnmask(ref)} className="text-xs text-blue-light hover:underline">
+                      {asked ? "Keep masked" : isOwner ? "Unmask" : "Ask to unmask"}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
+
         {needsApproval && (
           <div className="mt-4 rounded-xl border border-orange/30 bg-orange/[0.07] p-3 text-sm">
-            <p className="font-medium text-orange">An approver will review this request because:</p>
-            <ul className="mt-1 list-disc pl-5 text-xs text-white/80">{reasons.map((r) => <li key={r}>{r}</li>)}</ul>
+            <p className="font-medium text-orange-ink">An approver will review this request because:</p>
+            <ul className="mt-1 list-disc pl-5 text-xs text-fg/80">{reasons.map((r) => <li key={r}>{r}</li>)}</ul>
+            <p className="mt-2 text-[11px] text-muted">An approver of this domain reviews it and you're emailed when it's decided.</p>
           </div>
         )}
       </div>
@@ -136,7 +171,7 @@ export function ReviewPanel({ compiled, compiling, preview, previewing, issues, 
       {current && (
         <div className="space-y-5 p-5">
           <div>
-            <SectionTitle right={<button className="text-xs text-muted hover:text-white" onClick={() => setShowSql((s) => !s)}>{showSql ? "Hide" : "Show"}</button>}>
+            <SectionTitle right={<button className="text-xs text-muted hover:text-fg" onClick={() => setShowSql((s) => !s)}>{showSql ? "Hide" : "Show"}</button>}>
               <span className="flex items-center gap-2"><Icon name="code" className="text-blue-light" /> Generated SQL
                 <span className="font-normal text-faint">compiled from your request, never written by AI</span></span>
             </SectionTitle>

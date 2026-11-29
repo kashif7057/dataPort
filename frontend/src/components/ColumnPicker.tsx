@@ -15,7 +15,8 @@ export function ColumnBadges({ c }: { c: Column }) {
   );
 }
 
-export function ColumnPicker({ spec, details, base, onToggle, onToggleJoin, onSetSelect, issues }: {
+export function ColumnPicker({ spec, details, base, onToggle, onToggleJoin, onSetSelect, issues, onMissingColumn }: {
+  onMissingColumn?: (dataset: string) => void;   // open "request new data" for a column in this dataset
   spec: QuerySpec;
   details: Record<string, DatasetDetail>;
   base: DatasetDetail;
@@ -55,7 +56,7 @@ export function ColumnPicker({ spec, details, base, onToggle, onToggleJoin, onSe
             return (
               <button key={j.to_dataset} onClick={() => onToggleJoin(j.to_dataset)} title={j.description}
                 className={cx("inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition",
-                  on ? "border-blue bg-blue/15 text-blue-light" : "border-line text-muted hover:border-line-strong hover:text-white")}>
+                  on ? "border-blue bg-blue/15 text-blue-light" : "border-line text-muted hover:border-line-strong hover:text-fg")}>
                 <Icon name={on ? "check" : "link"} className="size-3" /> {j.to_dataset_name}
               </button>
             );
@@ -70,14 +71,14 @@ export function ColumnPicker({ spec, details, base, onToggle, onToggleJoin, onSe
                  onChange={(e) => setQ(e.target.value)} />
         </div>
         <button className="text-xs text-blue-light hover:underline" onClick={() => onSetSelect([...new Set([...spec.select, ...allRefs])])}>Select all</button>
-        <button className="text-xs text-muted hover:text-white" onClick={() => onSetSelect([])}>Clear</button>
+        <button className="text-xs text-muted hover:text-fg" onClick={() => onSetSelect([])}>Clear</button>
       </div>
 
       <div className="max-h-[360px] space-y-4 overflow-y-auto pr-1">
         {groups.map(({ ds, cols }) => (
           <div key={ds.code}>
             {spec.joins.length > 0 && <div className="label mb-2">{ds.name}</div>}
-            <div className="grid gap-1.5 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
               {cols.map((c) => {
                 const ref = colRef(spec.dataset, ds.code, c.name);
                 const on = selected.has(ref);
@@ -85,7 +86,7 @@ export function ColumnPicker({ spec, details, base, onToggle, onToggleJoin, onSe
                   <label key={ref} title={c.description + (c.sample_values?.length ? `\nExamples: ${c.sample_values.join(", ")}` : "")}
                     className={cx("flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2 transition",
                       on ? "border-blue/50 bg-blue/[0.07]" : "border-line hover:bg-raised")}>
-                    <input type="checkbox" checked={on} onChange={() => onToggle(ref)} className="mt-0.5 accent-[#3B6CF5]" />
+                    <input type="checkbox" checked={on} onChange={() => onToggle(ref)} className="mt-0.5 accent-blue" />
                     <span className="min-w-0 flex-1">
                       <span className="flex flex-wrap items-center gap-1.5">
                         <span className="text-sm">{c.display_name}</span>
@@ -98,12 +99,22 @@ export function ColumnPicker({ spec, details, base, onToggle, onToggleJoin, onSe
                   </label>
                 );
               })}
-              {cols.length === 0 && <p className="text-xs text-faint">No matching columns.</p>}
+              {cols.length === 0 && (
+                <p className="text-xs text-faint">
+                  No matching columns.{" "}
+                  {onMissingColumn && <button className="text-blue-light hover:underline" onClick={() => onMissingColumn(ds.code)}>Ask for it to be added</button>}
+                </p>
+              )}
             </div>
           </div>
         ))}
       </div>
       {issues.map((m) => <p key={m} className="mt-3 text-xs text-bad">{m}</p>)}
+      {onMissingColumn && (
+        <button onClick={() => onMissingColumn(spec.dataset)} className="mt-3 flex items-center gap-1.5 text-xs text-muted transition hover:text-fg">
+          <Icon name="plus" className="size-3.5" /> Missing a column? Ask the data team to add it
+        </button>
+      )}
     </section>
   );
 }

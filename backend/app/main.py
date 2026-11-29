@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from .ai import service as chat_service
-from .api import auth, catalog, chat, query, requests
+from .api import admin, auth, catalog, chat, insights, query, requests
 from .core import db
 from .core.config import get_settings
 
@@ -37,7 +37,7 @@ def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(
         title="DataPort API",
-        version="0.5.0",
+        version="1.0.0",
         description="Self-service data extracts: natural language -> Query Spec -> governed SQL -> emailed extract.",
         lifespan=lifespan,
     )
@@ -76,6 +76,8 @@ def create_app() -> FastAPI:
     app.include_router(query.router)
     app.include_router(chat.router)
     app.include_router(requests.router)
+    app.include_router(insights.router)
+    app.include_router(admin.router)
     return app
 
 

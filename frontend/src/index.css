@@ -1,33 +1,76 @@
 @import "tailwindcss";
 
-/* DataPort palette: 60% Midnight Black, 30% Electric Blue, 10% Sunset Orange */
+/* DataPort themes. Same roles in both, 60/30/10:
+     light  "Linen / Navy / Amber"   60% linen surfaces, 30% navy, 10% amber accent
+     dark   "Harbour"                60% deep navy, 30% steel blue, 10% amber accent
+   Token names are roles: ink = page, surface/raised = cards/inputs, blue = primary, orange = accent,
+   fg = text, on-primary / on-accent = text placed on those fills. Dark values are the defaults. */
 @theme {
-  --color-ink: #0a0a12;          /* page background */
-  --color-surface: #0e121b;      /* cards, panels */
-  --color-raised: #141a26;       /* inputs, hover */
-  --color-line: #1c2230;         /* borders */
-  --color-line-strong: #2a3246;
-  --color-blue: #3b6cf5;
-  --color-blue-light: #5594fb;
-  --color-orange: #ff7a1a;
-  --color-muted: #8a8f98;
-  --color-faint: #5b6170;
-  --color-ok: #34c38f;
-  --color-warn: #f5b942;
-  --color-bad: #f26d6d;
+  --color-ink: #0d1424;
+  --color-surface: #141d31;
+  --color-raised: #1b2640;
+  --color-line: #253350;
+  --color-line-strong: #33446a;
+  --color-fg: #f2ece1;
+  --color-muted: #9aa4ba;
+  --color-faint: #6c7792;
+  --color-blue: #4f74d9;
+  --color-blue-light: #8ea8ee;
+  --color-orange: #ffb020;
+  --color-orange-ink: #ffc24d;
+  --color-on-primary: #ffffff;
+  --color-on-accent: #14213d;
+  --color-ok: #4cc38a;
+  --color-warn: #f2b544;
+  --color-bad: #f07272;
+
+  /* decorative washes (not utilities) */
+  --glow-a: color-mix(in srgb, #4f74d9 24%, transparent);
+  --glow-b: color-mix(in srgb, #ffb020 14%, transparent);
+  --blob-1: color-mix(in srgb, #4f74d9 34%, transparent);
+  --blob-2: color-mix(in srgb, #ffb020 20%, transparent);
+  --blob-3: color-mix(in srgb, #8ea8ee 16%, transparent);
 
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-serif: "Instrument Serif", Georgia, serif;
   --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
 }
 
+html[data-theme="light"] {
+  color-scheme: light;
+  --color-ink: #f3ede2;          /* linen */
+  --color-surface: #fbf8f2;
+  --color-raised: #ece4d5;
+  --color-line: #e0d5c2;
+  --color-line-strong: #c9baa0;
+  --color-fg: #14213d;           /* navy text */
+  --color-muted: #5b6375;
+  --color-faint: #8a8f9a;
+  --color-blue: #1b2a4a;         /* navy */
+  --color-blue-light: #2f4f8f;
+  --color-orange: #ffb020;       /* amber */
+  --color-orange-ink: #a86a00;   /* amber that's readable as text on linen */
+  --color-on-primary: #fbf8f2;
+  --color-on-accent: #14213d;
+  --color-ok: #1d8a57;
+  --color-warn: #a86a00;
+  --color-bad: #c0392b;
+  --glow-a: color-mix(in srgb, #ffb020 16%, transparent);
+  --glow-b: color-mix(in srgb, #1b2a4a 6%, transparent);
+  --blob-1: color-mix(in srgb, #ffb020 26%, transparent);
+  --blob-2: color-mix(in srgb, #1b2a4a 12%, transparent);
+  --blob-3: color-mix(in srgb, #f2c879 22%, transparent);
+}
+html[data-theme="dark"] { color-scheme: dark; }
+
 @layer base {
   html, body, #root { height: 100%; }
   body {
-    @apply bg-ink text-white font-sans antialiased;
+    @apply bg-ink text-fg font-sans antialiased;
     font-feature-settings: "cv11", "ss01";
   }
   ::selection { background: color-mix(in srgb, var(--color-blue) 45%, transparent); }
+  html { transition: background-color .2s; }
   * { scrollbar-width: thin; scrollbar-color: var(--color-line-strong) transparent; }
   input, select, textarea, button { font: inherit; color: inherit; }
 }
@@ -35,14 +78,48 @@
 @layer components {
   .card { @apply rounded-2xl border border-line bg-surface; }
   .field {
-    @apply w-full rounded-lg border border-line bg-raised px-3 py-2 text-sm text-white
+    @apply w-full rounded-lg border border-line bg-raised px-3 py-2 text-sm text-fg
            placeholder:text-faint outline-none transition
            focus:border-blue focus:ring-2 focus:ring-blue/25;
   }
   .label { @apply mb-1.5 block text-xs font-medium tracking-wide text-muted uppercase; }
   .glow {
     background:
-      radial-gradient(60% 50% at 15% 0%, color-mix(in srgb, var(--color-blue) 22%, transparent), transparent 70%),
-      radial-gradient(40% 35% at 95% 10%, color-mix(in srgb, var(--color-orange) 14%, transparent), transparent 70%);
+      radial-gradient(60% 50% at 15% 0%, var(--glow-a), transparent 70%),
+      radial-gradient(40% 35% at 95% 10%, var(--glow-b), transparent 70%);
   }
+}
+
+/* ---- motion (landing page, panels). Everything is disabled for prefers-reduced-motion. */
+@keyframes float-a { 0%,100% { transform: translate(0,0) scale(1) } 50% { transform: translate(6%,8%) scale(1.12) } }
+@keyframes float-b { 0%,100% { transform: translate(0,0) scale(1) } 50% { transform: translate(-8%,-5%) scale(.92) } }
+@keyframes rise { from { opacity: 0; transform: translateY(10px) } to { opacity: 1; transform: none } }
+@keyframes blink { 50% { opacity: 0 } }
+@keyframes marquee { to { transform: translateX(-50%) } }
+@keyframes sweep { from { background-position: 200% 0 } to { background-position: -200% 0 } }
+@keyframes pulse-ring { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-orange) 55%, transparent) } 100% { box-shadow: 0 0 0 10px transparent } }
+
+@layer components {
+  .blob { position: absolute; border-radius: 9999px; filter: blur(80px); pointer-events: none; }
+  .blob-1 { background: var(--blob-1); } .blob-2 { background: var(--blob-2); } .blob-3 { background: var(--blob-3); }
+  .grid-bg {
+    background-image: linear-gradient(to right, color-mix(in srgb, var(--color-line) 70%, transparent) 1px, transparent 1px),
+                      linear-gradient(to bottom, color-mix(in srgb, var(--color-line) 70%, transparent) 1px, transparent 1px);
+    background-size: 44px 44px;
+    mask-image: radial-gradient(70% 60% at 50% 30%, black, transparent);
+  }
+  .shimmer-text {
+    background: linear-gradient(90deg, var(--color-blue-light), var(--color-fg) 40%, var(--color-orange) 60%, var(--color-blue-light));
+    background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent;
+    animation: sweep 8s linear infinite;
+  }
+  .caret::after { content: ""; display: inline-block; width: 2px; height: 1em; margin-left: 2px; vertical-align: -2px;
+                  background: var(--color-orange); animation: blink 1s step-end infinite; }
+  .rise { animation: rise .45s ease-out both; }
+  .resizer { cursor: col-resize; touch-action: none; }
+  .resizer:hover > span, .resizer[data-active="true"] > span { background: var(--color-blue); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
 }

@@ -74,7 +74,7 @@ function FilterRow({ filter, columns, resolved, onChange, onRemove, issues }: {
           onChange={(e) => onChange({ ...filter, op: e.target.value as FilterOp, values: arity(e.target.value as FilterOp) === "many" ? filter.values : filter.values.slice(0, 2) })}>
           {ops.map((op) => <option key={op} value={op}>{OP_LABELS[op]}</option>)}
         </select>
-        <button onClick={onRemove} className="ml-auto rounded-lg p-2 text-faint hover:bg-raised hover:text-white" title="Remove filter">
+        <button onClick={onRemove} className="ml-auto rounded-lg p-2 text-faint hover:bg-raised hover:text-fg" title="Remove filter">
           <Icon name="x" />
         </button>
       </div>
@@ -151,7 +151,7 @@ function TokenInput({ filter, col, onChange }: { filter: SpecFilter; col: Resolv
             <span key={v} className={cx("inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs", tone)}>
               {r?.status === "corrected" && <Icon name="check" className="size-3 text-ok" />}
               {v}
-              <button onClick={(e) => { e.stopPropagation(); removeValue(v); }} className="text-faint hover:text-white"><Icon name="x" className="size-3" /></button>
+              <button onClick={(e) => { e.stopPropagation(); removeValue(v); }} className="text-faint hover:text-fg"><Icon name="x" className="size-3" /></button>
             </span>
           );
         })}

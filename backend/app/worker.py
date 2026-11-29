@@ -89,6 +89,9 @@ class Worker:
         try:
             if job["kind"] == "run_extract":
                 self.run_extract(job["payload"]["request_id"])
+            elif job["kind"] == "refresh_stats":
+                rows = self.conn.execute("SELECT * FROM catalog.refresh_stats()").fetchall()
+                audit.record(self.conn, "catalog.stats_refreshed", details={"datasets": len(rows), **job["payload"]})
             elif job["kind"] == "send_email":
                 p = job["payload"]
                 mailer.send(self.s, p["to"], p["subject"], p["text"], p["html"])
@@ -139,7 +142,9 @@ class Worker:
         # Recompile with the requester's CURRENT permissions: revoked access is honoured even
         # for requests approved earlier. Same compiler + validator as the preview.
         try:
-            prepared = qsvc.prepare(self.conn, user, QuerySpec(**req["query_spec"]))
+            # columns asked to be unmasked are released only if an approver actually approved this request
+            prepared = qsvc.prepare(self.conn, user, QuerySpec(**req["query_spec"]),
+                                    unmask_approved=req.get("approved_by") is not None)
         except Exception as e:  # noqa: BLE001  SpecError / SqlRejected / ValidationError
             raise PermanentFailure(f"Request is no longer valid for this user: {e}") from None
 

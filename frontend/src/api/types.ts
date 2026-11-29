@@ -113,6 +113,7 @@ export interface QuerySpec {
   filters: SpecFilter[];
   time_range: TimeRange | null;
   sort: { column: string; direction: "asc" | "desc" }[];
+  unmask?: string[];                 // personal-data columns asked to be unmasked (needs approval without a PII grant)
   row_cap: number;
   output: "csv" | "xlsx";
 }
@@ -204,4 +205,83 @@ export interface SubmittedRef {
   reference: string;
   status: RequestStatus;
   approval_reasons: string[];
+}
+
+// ---- Phase 7: new-data requests and the admin console
+export type DataRequestStatus = "open" | "in_progress" | "done" | "declined";
+
+export type DataRequestKind = "dataset" | "column";
+
+export interface DataRequest {
+  dataset_request_id: number;
+  kind: DataRequestKind;
+  dataset_code: string | null;           // column requests: the dataset it should be added to
+  dataset_name: string | null;
+  title: string;
+  description: string;
+  justification: string | null;
+  example_columns: string | null;
+  status: DataRequestStatus;
+  admin_note: string | null;
+  domain_name: string | null;
+  requester_name: string;
+  requester_email: string;
+  handled_by_name: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DataRequestIn {
+  kind: DataRequestKind;
+  dataset?: string | null;
+  title: string;
+  description: string;
+  domain?: string | null;
+  justification?: string | null;
+  example_columns?: string | null;
+}
+
+export interface AdminUser {
+  user_id: string;
+  email: string;
+  full_name: string;
+  role: Role;
+  is_active: boolean;
+  domains: string[];
+  pii_datasets: string[];
+  row_policies: RowPolicy[];
+  last_login: string | null;
+  extracts: number;
+}
+
+export interface HistoryEntry {
+  history_id: number;
+  object_type: "dataset" | "column";
+  object_key: string;
+  change: { before: Record<string, unknown>; after: Record<string, unknown> };
+  changed_by: string;
+  changed_at: string;
+}
+
+export type ColumnPatch = Partial<Pick<Column,
+  "display_name" | "synonyms" | "unit" | "format_regex" | "is_dimension" | "is_measure" | "is_date" | "is_pii" | "is_identifier">>
+  & { business_description?: string };
+
+export type DatasetPatch = Partial<Pick<DatasetSummary, "name" | "description" | "owner" | "refresh_frequency" | "sensitivity_level">>;
+
+export interface RowPolicy {
+  dataset: string;
+  dataset_name: string;
+  column: string;
+  column_name: string | null;
+  description: string;
+  allowed_values: string[];
+}
+
+export interface Visibility {
+  dataset: string;
+  dataset_name: string;
+  visible: number | null;    // null = timed out
+  total: number | null;
+  filtered: boolean;         // a row-level policy applies
 }

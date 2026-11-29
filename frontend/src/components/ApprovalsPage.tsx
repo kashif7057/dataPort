@@ -64,8 +64,8 @@ export function ApprovalsPage({ onChanged }: { onChanged: () => void }) {
           </div>
           <div className="space-y-4 p-5">
             <div className="rounded-xl border border-orange/30 bg-orange/[0.07] p-3 text-sm">
-              <p className="font-medium text-orange">Why it needs approval</p>
-              <ul className="mt-1 list-disc pl-5 text-xs text-white/80">{r.approval_reasons.map((x) => <li key={x}>{x}</li>)}</ul>
+              <p className="font-medium text-orange-ink">Why it needs approval</p>
+              <ul className="mt-1 list-disc pl-5 text-xs text-fg/80">{r.approval_reasons.map((x) => <li key={x}>{x}</li>)}</ul>
             </div>
             {r.generated_sql && <SqlView sql={r.generated_sql} />}
             <div className="flex flex-wrap items-end gap-3">

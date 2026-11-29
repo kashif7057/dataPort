@@ -19,7 +19,7 @@ from ..query.spec import QuerySpec
 from ..query.validator import SqlRejected
 from ..services import audit
 from ..services import query as svc
-from .deps import DB, AppSettings, User
+from .deps import DB, AppSettings, DataUser as User
 
 router = APIRouter(prefix="/api/query", tags=["query"])
 log = logging.getLogger("dataport.query")

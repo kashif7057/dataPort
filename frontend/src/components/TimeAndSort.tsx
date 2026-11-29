@@ -35,7 +35,7 @@ export function TimeAndSort({ spec, details, onTime, onSort, onRowCap, timeIssue
       <div>
         <SectionTitle right={
           <label className="flex items-center gap-2 text-xs text-muted">
-            <input type="checkbox" className="accent-[#3B6CF5]" checked={!!tr}
+            <input type="checkbox" className="accent-blue" checked={!!tr}
               onChange={(e) => onTime(e.target.checked ? { preset: "current_fy", column: null } : null)} />
             Limit by date
           </label>}>
@@ -48,7 +48,7 @@ export function TimeAndSort({ spec, details, onTime, onSort, onRowCap, timeIssue
               {PRESETS.map((p) => (
                 <button key={p.id} onClick={() => onTime({ ...tr, preset: p.id })}
                   className={cx("rounded-full border px-3 py-1 text-xs transition",
-                    tr.preset === p.id ? "border-blue bg-blue text-white" : "border-line text-muted hover:border-line-strong hover:text-white")}>
+                    tr.preset === p.id ? "border-blue bg-blue text-on-primary" : "border-line text-muted hover:border-line-strong hover:text-fg")}>
                   {p.label}
                 </button>
               ))}

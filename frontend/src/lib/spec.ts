@@ -9,6 +9,7 @@ export function emptySpec(dataset: string, defaultDateColumn: string | null): Qu
     filters: [],
     time_range: defaultDateColumn ? { preset: "current_fy", column: null } : null,
     sort: [],
+    unmask: [],
     row_cap: 100_000,
     output: "csv",
   };
@@ -82,7 +83,8 @@ export function sendableSpec(spec: QuerySpec): QuerySpec {
     });
   let time_range: TimeRange | null = spec.time_range;
   if (time_range?.preset === "custom" && !(time_range.start && time_range.end)) time_range = null;
-  return { ...spec, filters, time_range };
+  const unmask = (spec.unmask ?? []).filter((r) => spec.select.includes(r));
+  return { ...spec, filters, time_range, unmask };
 }
 
 /** Remove every reference to a dataset that is no longer joined. */
@@ -94,6 +96,7 @@ export function dropDatasetRefs(spec: QuerySpec, code: string): QuerySpec {
     select: spec.select.filter((s) => !s.startsWith(prefix)),
     filters: spec.filters.filter((f) => !f.column.startsWith(prefix)),
     sort: spec.sort.filter((s) => !s.column.startsWith(prefix)),
+    unmask: (spec.unmask ?? []).filter((s) => !s.startsWith(prefix)),
     time_range: spec.time_range?.column?.startsWith(prefix) ? { ...spec.time_range, column: null } : spec.time_range,
   };
 }

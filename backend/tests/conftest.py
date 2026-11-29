@@ -71,5 +71,6 @@ def south_analyst() -> UserPolicy:
 
 @pytest.fixture
 def admin() -> UserPolicy:
-    return UserPolicy(user_id="u-admin", role="admin", domain_ids=frozenset({1, 2}),
+    # A privileged data user (role 'approver' with broad PII grants); the compiler is role-agnostic here.
+    return UserPolicy(user_id="u-priv", role="approver", domain_ids=frozenset({1, 2}),
                       pii_datasets=frozenset({"vendors", "employees", "payroll"}))

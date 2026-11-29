@@ -1,6 +1,8 @@
 """Compiler tests: correctness, policy enforcement and injection resistance (no database)."""
 from datetime import date
 
+from dataclasses import replace
+
 import pytest
 from pydantic import ValidationError
 
@@ -121,10 +123,28 @@ def test_pii_masked_for_analyst(snapshot, analyst):
     assert q.approval_reasons == []
 
 
-def test_pii_unmasked_for_entitled_user_needs_approval(snapshot, admin):
+def test_pii_unmasked_for_entitled_owner_without_approval(snapshot, admin):
     q = compile_(snapshot, admin, dataset="vendors", select=["vendor_name", "contact_phone"])
     assert "hmac" not in q.sql and not q.columns[1].masked
-    assert any("unmasked personal data" in r for r in q.approval_reasons)
+    assert q.approval_reasons == [] and q.self_approved
+
+
+def test_analyst_unmask_request_needs_approval_until_approved(snapshot, analyst):
+    spec = dict(dataset="vendors", select=["vendor_name", "contact_phone"], unmask=["contact_phone"])
+    q = compile_(snapshot, analyst, **spec)
+    assert q.columns[1].masked and "hmac" in q.sql                  # still masked in preview
+    assert any("Asks for unmasked personal data: Contact Phone" in r for r in q.approval_reasons)
+    approved = compile_(snapshot, replace(analyst, unmask_approved=True), **spec)
+    assert not approved.columns[1].masked and "hmac" not in approved.sql
+
+
+def test_unmask_must_be_selected_pii(snapshot, analyst):
+    with pytest.raises(SpecError) as e:
+        compile_(snapshot, analyst, dataset="vendors", select=["vendor_name"], unmask=["contact_phone", "vendor_name"])
+    assert "must also be selected" in issues(e)
+    with pytest.raises(SpecError) as e:
+        compile_(snapshot, analyst, dataset="vendors", select=["vendor_name"], unmask=["vendor_name"])
+    assert "not personal data" in issues(e)
 
 
 def test_pii_filter_and_sort_blocked_without_entitlement(snapshot, analyst):
@@ -135,9 +155,11 @@ def test_pii_filter_and_sort_blocked_without_entitlement(snapshot, analyst):
     assert "filtering on personal data" in issues(e) and "sorting on personal data" in issues(e)
 
 
-def test_restricted_dataset_needs_approval(snapshot, admin):
-    q = compile_(snapshot, admin, dataset="payroll", select=["pay_month", "net_pay"])
+def test_restricted_dataset_needs_approval_unless_owner(snapshot, admin):
+    as_analyst = replace(admin, role="analyst", pii_datasets=frozenset())
+    q = compile_(snapshot, as_analyst, dataset="payroll", select=["pay_month", "net_pay"])
     assert any("restricted" in r for r in q.approval_reasons)
+    assert compile_(snapshot, admin, dataset="payroll", select=["pay_month", "net_pay"]).approval_reasons == []
 
 
 # ---------------------------------------------------------------- row-level policy

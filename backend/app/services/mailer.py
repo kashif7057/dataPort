@@ -73,3 +73,24 @@ def render(kind: str, settings: Settings, req: dict) -> tuple[str, str, str]:
         raise ValueError(kind)
     text = f"{title}\n\n{intro}\n\n" + "\n".join(f"{k}: {v}" for k, v in rows) + (f"\n\n{button[1]}" if button else "")
     return title, text, _layout(title, intro, rows, button, footer)
+
+
+def render_data_request(kind: str, settings: Settings, dr: dict) -> tuple[str, str, str]:
+    """Emails about requests for NEW datasets (not extracts)."""
+    link = f"{settings.app_base_url}/?view=data-requests"
+    labels = {"open": "Open", "in_progress": "In progress", "done": "Done: the dataset is available",
+              "declined": "Declined"}
+    if kind == "created":
+        title = f"New data request: {dr['title']}"
+        intro = f"{dr['requester_name']} asked for a dataset that isn't in the catalog yet."
+        rows = [("Request", f"#{dr['id']}"), ("Title", dr["title"])]
+        button = ("Open admin console", link)
+    else:
+        title = f"Your data request '{dr['title']}' is now: {labels.get(dr['status'], dr['status'])}"
+        intro = "The data team updated your request for new data."
+        rows = [("Request", f"#{dr['id']}"), ("Status", labels.get(dr["status"], dr["status"])),
+                ("Note", dr.get("admin_note") or "—")]
+        button = ("View my requests", f"{settings.app_base_url}/?view=requests")
+    footer = "You received this because of activity on a DataPort data request."
+    text = f"{title}\n\n{intro}\n\n" + "\n".join(f"{k}: {v}" for k, v in rows) + f"\n\n{button[1]}"
+    return title, text, _layout(title, intro, rows, button, footer)

@@ -54,10 +54,13 @@ def test_big_request_needs_approval_and_separation_of_duties(client, analyst, ap
 
     ok = client.post(f"/api/requests/{r['request_id']}/approve", json={"note": "month end"}, headers=approver)
     assert ok.status_code == 200 and ok.json()["status"] == "queued" and ok.json()["approver_name"] == "Meera Pillai"
-    assert client.post(f"/api/requests/{r['request_id']}/approve", json={}, headers=admin).status_code == 409
+    assert client.post(f"/api/requests/{r['request_id']}/approve", json={}, headers=approver).status_code == 409
+    assert client.post(f"/api/requests/{r['request_id']}/approve", json={}, headers=admin).status_code in (403, 404)
+    assert client.get("/api/approvals", headers=admin).json() == []
 
     hist = client.get(f"/api/requests/{r['request_id']}", headers=analyst).json()["events"]
-    assert [e["to_status"] for e in hist] == ["pending_approval", "queued"]
+    # a worker running alongside the tests may already have picked the job up
+    assert [e["to_status"] for e in hist][:2] == ["pending_approval", "queued"]
     client.post(f"/api/requests/{r['request_id']}/cancel", headers=analyst)
 
 
@@ -94,3 +97,21 @@ def test_worker_produces_downloadable_masked_csv(client, analyst, approver):
 
     # approvers review requests; they don't receive the data
     assert client.get(f"/api/requests/{r['request_id']}/download", headers=approver).status_code in (403, 404)
+
+
+
+def test_analyst_asks_to_unmask_and_owner_self_serves(client, analyst, approver):
+    """Analysts get PII masked; asking to unmask needs the domain owner's approval. The owner's own
+    requests (approver role) need no approval at all."""
+    body = {**SMALL, "spec": {**SMALL["spec"], "unmask": ["vendors.contact_phone"]}}
+    r = submit(client, analyst, body)
+    try:
+        assert r["status"] == "pending_approval"
+        assert any("unmasked personal data: Contact Phone" in x for x in r["approval_reasons"])
+        assert r["request_id"] in {x["request_id"] for x in client.get("/api/approvals", headers=approver).json()}
+    finally:
+        client.post(f"/api/requests/{r['request_id']}/cancel", headers=analyst)
+
+    own = submit(client, approver, BIG)                # > 50k rows, but she owns the domain
+    assert own["status"] in ("queued", "running", "succeeded") and own["approval_reasons"] == []
+    client.post(f"/api/requests/{own['request_id']}/cancel", headers=approver)

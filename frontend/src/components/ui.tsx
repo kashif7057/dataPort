@@ -1,4 +1,6 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { useTheme } from "../lib/theme";
 import { cx } from "../lib/cx";
 
 type Variant = "primary" | "accent" | "ghost" | "outline";
@@ -7,10 +9,10 @@ export function Button({ variant = "outline", className, children, ...rest }:
   ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant }) {
   const styles: Record<Variant, string> = {
     // orange = the one primary action per screen (10% accent)
-    accent: "bg-orange text-ink font-semibold hover:bg-orange/90 shadow-[0_0_24px_-6px] shadow-orange/60",
-    primary: "bg-blue text-white font-medium hover:bg-blue-light",
-    outline: "border border-line-strong text-white hover:bg-raised",
-    ghost: "text-muted hover:text-white hover:bg-raised",
+    accent: "bg-orange text-on-accent font-semibold hover:bg-orange/90 shadow-[0_0_24px_-6px] shadow-orange/60",
+    primary: "bg-blue text-on-primary font-medium hover:bg-blue-light",
+    outline: "border border-line-strong text-fg hover:bg-raised",
+    ghost: "text-muted hover:text-fg hover:bg-raised",
   };
   return (
     <button
@@ -33,7 +35,7 @@ export function Badge({ tone = "neutral", children, className, title }:
   const tones: Record<Tone, string> = {
     neutral: "bg-raised text-muted border-line",
     blue: "bg-blue/12 text-blue-light border-blue/30",
-    orange: "bg-orange/12 text-orange border-orange/30",
+    orange: "bg-orange/12 text-orange-ink border-orange/30",
     ok: "bg-ok/12 text-ok border-ok/30",
     warn: "bg-warn/12 text-warn border-warn/30",
     bad: "bg-bad/12 text-bad border-bad/30",
@@ -52,22 +54,23 @@ export function Spinner({ className }: { className?: string }) {
 export function SectionTitle({ children, right }: { children: ReactNode; right?: ReactNode }) {
   return (
     <div className="mb-3 flex items-center justify-between">
-      <h3 className="text-[13px] font-semibold tracking-wide text-white/90">{children}</h3>
+      <h3 className="text-[13px] font-semibold tracking-wide text-fg/90">{children}</h3>
       {right}
     </div>
   );
 }
 
-export function Logo({ className }: { className?: string }) {
+export function Logo({ className, onClick }: { className?: string; onClick?: () => void }) {
+  const Tag = onClick ? "button" : "div";
   return (
-    <div className={cx("flex items-center gap-2", className)}>
+    <Tag onClick={onClick} title={onClick ? "Home" : undefined} className={cx("flex items-center gap-2", onClick && "cursor-pointer rounded-lg transition hover:opacity-85", className)}>
       <svg viewBox="0 0 32 32" className="size-7">
-        <rect width="32" height="32" rx="8" fill="#141a26" />
-        <path d="M9 8h7a8 8 0 0 1 0 16H9z" fill="none" stroke="#3B6CF5" strokeWidth="3" />
-        <circle cx="23" cy="9" r="3" fill="#FF7A1A" />
+        <rect width="32" height="32" rx="8" fill="var(--color-raised)" />
+        <path d="M9 8h7a8 8 0 0 1 0 16H9z" fill="none" stroke="var(--color-blue)" strokeWidth="3" />
+        <circle cx="23" cy="9" r="3" fill="var(--color-orange)" />
       </svg>
       <span className="text-[17px] font-semibold tracking-tight">DataPort</span>
-    </div>
+    </Tag>
   );
 }
 
@@ -92,6 +95,23 @@ const paths: Record<string, string> = {
   alert: "M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z",
   sort: "M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4",
   download: "M12 3v12M7 10l5 5 5-5M5 21h14",
+  maximize: "M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7",
+  minimize: "M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7",
+  sidebar: "M3 4h18v16H3zM9 4v16",
+  chat: "M21 12a8 8 0 0 1-11.6 7.1L3 21l1.9-6.4A8 8 0 1 1 21 12z",
+  database: "M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3",
+  edit: "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z",
+  users: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8",
+  inbox: "M22 12h-6l-2 3h-4l-2-3H2M5.5 5h13L22 12v7H2v-7z",
+  chart: "M3 3v18h18M7 15l4-4 3 3 5-6",
+  refresh: "M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5",
+  history: "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2",
+  focus: "M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4",
+  menu: "M4 6h16M4 12h16M4 18h16",
+  chevron: "m9 6 6 6-6 6",
+  layers: "m12 2 10 5-10 5L2 7zM2 12l10 5 10-5M2 17l10 5 10-5",
+  sun: "M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM12 1v2M12 21v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M1 12h2M21 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4",
+  moon: "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z",
 };
 
 export function Icon({ name, className }: { name: keyof typeof paths | string; className?: string }) {
@@ -101,4 +121,39 @@ export function Icon({ name, className }: { name: keyof typeof paths | string; c
       <path d={paths[name] ?? ""} />
     </svg>
   );
+}
+
+/** Simple modal dialog: Escape and backdrop click close it. */
+export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
+  // portalled to <body> so no ancestor (transforms, overflow) can clip or offset the overlay
+  return createPortal(
+    <div className="fixed inset-0 z-50 grid place-items-end bg-black/60 backdrop-blur-sm sm:place-items-center sm:p-6" role="dialog" aria-modal
+         onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
+         onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}>
+      <div className={cx("card max-h-[92vh] w-full overflow-y-auto rounded-b-none p-6 shadow-2xl shadow-black/50 sm:rounded-2xl animate-[rise_.25s_ease-out]", wide ? "sm:max-w-3xl" : "sm:max-w-lg")}>
+        <div className="mb-4 flex items-start justify-between gap-4">
+          <h2 className="text-lg font-semibold">{title}</h2>
+          <button onClick={onClose} className="rounded-lg p-1 text-muted hover:bg-raised hover:text-fg" aria-label="Close"><Icon name="x" /></button>
+        </div>
+        {children}
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+export function IconButton({ icon, title, onClick, active, className }:
+  { icon: string; title: string; onClick: () => void; active?: boolean; className?: string }) {
+  return (
+    <button onClick={onClick} title={title} aria-label={title} aria-pressed={active}
+      className={cx("grid size-8 place-items-center rounded-lg transition", active ? "bg-blue/15 text-blue-light" : "text-muted hover:bg-raised hover:text-fg", className)}>
+      <Icon name={icon} />
+    </button>
+  );
+}
+
+/** Light (Linen / Navy / Amber) ⇄ dark (Harbour) switch. */
+export function ThemeToggle({ className }: { className?: string }) {
+  const [theme, toggle] = useTheme();
+  return <IconButton icon={theme === "light" ? "moon" : "sun"} title={theme === "light" ? "Dark mode" : "Light mode"} onClick={toggle} className={className} />;
 }

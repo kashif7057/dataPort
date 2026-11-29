@@ -52,3 +52,15 @@ def require_role(*roles: str) -> Callable[[CurrentUser], CurrentUser]:
             raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Insufficient role")
         return user
     return check
+
+
+def require_data_user(user: User) -> CurrentUser:
+    """Business data (previews, extracts, assistant) is for analysts and approvers only.
+    Platform admins manage metadata and access; they never read the data itself."""
+    if user.role not in ("analyst", "approver"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN,
+                            detail="Platform admins manage the catalog and cannot query business data")
+    return user
+
+
+DataUser = Annotated[CurrentUser, Depends(require_data_user)]

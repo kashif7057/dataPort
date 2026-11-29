@@ -6,7 +6,7 @@
 
 ![DataPort assistant](docs/screenshots/assistant.png)
 
-Status: **Phase 0: Data foundation** ✅ · **Phase 1: API + auth + catalog** ✅ · **Phase 2: Query engine** ✅ · **Phase 3: Web app** ✅ · **Phase 4: AI assistant** ✅ · **Phase 5: Delivery** ✅
+Status: **Phase 0: Data foundation** ✅ · **Phase 1: API + auth + catalog** ✅ · **Phase 2: Query engine** ✅ · **Phase 3: Web app** ✅ · **Phase 4: AI assistant** ✅ · **Phase 5: Delivery** ✅ · **Phase 6: Evaluation + insights** ✅
 
 ---
 
@@ -133,8 +133,8 @@ pytest -v                             # unit + integration tests
 |---|---|---|
 | `analyst@dataport.local` | analyst | Finance |
 | `analyst.south@dataport.local` | analyst | Finance, **South region only** (row-level policy) |
-| `approver@dataport.local` | approver | Finance + Payroll, unmasked vendor PII |
-| `admin@dataport.local` | admin | Everything |
+| `approver@dataport.local` | approver | Owns Finance + Payroll: approves analysts' requests, own requests self-approved, unmasked vendor PII |
+| `admin@dataport.local` | admin | Platform admin: catalog, new-data requests, users, insights. **Cannot query or approve data** |
 
 ### Endpoints
 | Method | Path | Step |
@@ -273,7 +273,7 @@ Mailpit is a single `.exe` from github.com/axllent/mailpit/releases (`mailpit-wi
 | Piece | How |
 |---|---|
 | Submit | Server-side re-compile + re-validate + bounded row count; approval needed for restricted data, unmasked PII or > 50,000 rows; max 5 active requests per user |
-| Approvals | Approver/admin in the request's domain; **can't approve your own request**; guarded state transitions (`UPDATE … WHERE status = 'pending_approval'`), so double approval gets a 409 |
+| Approvals | Approvers own their domain: they approve analysts' requests and their own requests are self-approved (audited). Admins can't approve; **can't approve your own request**; guarded state transitions (`UPDATE … WHERE status = 'pending_approval'`), so double approval gets a 409 |
 | Worker | `jobs.claim_next()` with `FOR UPDATE SKIP LOCKED`; wakes on **`LISTEN/NOTIFY`** (a trigger on `jobs.job`) instead of busy polling; retries with backoff; requeues stale jobs; reconnects after Neon scale-to-zero |
 | Export | Recompiled with the requester's **current** permissions; `COPY (…) TO STDOUT` as `dataport_reader` in a read-only transaction with a 10-minute timeout; UTF-8 BOM (so Excel shows ₹ correctly); atomic write + SHA-256 |
 | Delivery | Email has **no data and no attachment**, only a link. Download requires login, **requester only** (approvers don't get the data), expires after 24 h (the file is then deleted) |
@@ -282,6 +282,67 @@ Mailpit is a single `.exe` from github.com/axllent/mailpit/releases (`mailpit-wi
 > **Neon tip:** the worker keeps a connection open; stop it when you're not demoing to save free compute hours. `python -m app.worker --once` processes the queue and exits.
 
 <p><img src="docs/screenshots/approvals.png" width="49%"> <img src="docs/screenshots/my-requests.png" width="49%"></p>
+
+## Phase 6: Measuring it
+
+### Assistant evaluation
+`backend/evals/golden.yaml` holds **30 realistic accounts requests**, each with the spec it must produce: filters, synonyms ("pending", "fully settled"), Indian amounts (lakh/crore), fiscal-year time windows, joins, typos ("Tamilnadu", "Logistcs"), metadata questions, and **safety cases** (payroll access, prompt injection, PII probing).
+
+```powershell
+cd backend; .venv\Scripts\activate
+python -m evals.run              # real LLM; ~90 calls, a few US cents on Groq
+python -m evals.run --case lakh  # a single case
+```
+Each case passes only if **every** check passes (dataset, joins, columns, each filter's column + values + operator, time window, sort). The script writes `evals/reports/eval-<timestamp>.md` with accuracy by category, median/p90 latency, tokens and cost per request.
+
+### Insights (admin)
+The success metrics from *01-Vision-and-Scope*, computed live: **% self-served**, **median time to delivery**, **assistant first-try rate**, **LLM cost per extract (₹)**, plus governance checks (audit-chain integrity, validator rejections, failed logins) and LLM usage per agent step.
+
+<img src="docs/screenshots/insights.png" width="80%">
+
+## Phase 7: Admin console and layout
+
+### Roles, separated
+| Role | Builds extracts | Approves | Manages metadata |
+|---|---|---|---|
+| analyst | ✅ | – | – |
+| approver | ✅ | ✅ (own domain, never own requests) | – |
+| admin | – (403 from `/api/query`, `/api/chat`, `POST /api/requests`) | – | ✅ |
+
+The admin role runs the **data platform** and never sees business rows, which is enforced by the API (`DataUser` dependency), not just hidden in the UI. Migration `009_admin.sql` also removes admin PII grants.
+
+### Who approves what
+| Request by | Personal data | Restricted dataset / > 50k rows |
+|---|---|---|
+| Analyst | Masked. *Ask to unmask* a column → the domain's approver must approve; the worker unmasks only for an approved request | Approver of the domain |
+| Approver (domain owner) | Can unmask directly | Self-approved |
+
+### Admin console
+- **Catalog editor**: edit dataset name, description, owner, refresh, sensitivity; per column the display name, business description, synonyms, unit, format regex and flags. Every edit is validated (regex compiles, dimension ≠ measure, date flag only on date columns, unknown fields rejected), written to `catalog.metadata_history` with before/after, audited, and the compiler's catalog snapshot is invalidated. Flagging a column PII deletes its value index and samples at once and queues a re-profile.
+- **Refresh stats** runs `catalog.refresh_stats()` as a background `refresh_stats` job.
+- **Export catalog.yaml**: the catalog stays code. Edits made in the UI are exported in the loader's format so they can be committed; re-running `load_catalog` otherwise overwrites them.
+- **Data requests**: any data user can ask for a dataset that isn't in the catalog (*My requests → Request new data*). Admins triage it (open → in progress → available / declined with a required note); the requester gets an email and sees the note.
+- **Data requests** can ask for a **new dataset** or **a column in an existing dataset** (also from the column picker: *Missing a column?*). Adding a column stays a code change: migration → `catalog.yaml` → `load_catalog` (which refuses a mismatch).
+- **Users & access** (read-only): domains, personal-data access, each row-level policy with its **exact allowed values**, and **Check rows visible**: per dataset, how many rows this user can see out of the total, computed by compiling a one-column query with the user's real policy (the same compiler as their extracts) and counting it. Admins see counts, never rows. This check is how a missing policy on *Vendor Payments* for the South analyst was found and fixed.
+
+| Method | Path | Who |
+|---|---|---|
+| POST / GET | `/api/dataset-requests` | data users |
+| GET, PATCH | `/api/admin/dataset-requests[/{id}]` | admin |
+| PATCH | `/api/admin/catalog/datasets/{code}[/columns/{name}]` | admin |
+| POST | `/api/admin/catalog/refresh-stats` | admin |
+| GET | `/api/admin/catalog/history`, `/api/admin/catalog/export`, `/api/admin/users` | admin |
+| GET | `/api/admin/users/{id}/visibility` | admin (row counts per dataset under that user's policy) |
+
+### Workspace layout
+- Dataset list collapses to a rail; the assistant panel is **drag-resizable** (double-click resets, arrow keys work) or hidden; **full-screen chat** and an editor-only **focus mode** (Esc leaves both). The layout is remembered in the browser.
+- **Mobile**: Datasets / Request / Assistant tabs and a menu for navigation; when the assistant fills a request, an "Open in editor" card jumps to it.
+- The logo returns to the role's home (Build request, or Insights for admins).
+- **Light and dark themes** (toggle in the header, remembered; light by default). Light = *Linen / Navy / Amber* (60/30/10), dark = *Harbour* (deep navy / steel blue / amber). Colours are role tokens (`ink`, `surface`, `fg`, `blue` = primary, `orange` = accent, `on-primary`, `on-accent`) switched by `html[data-theme]` in `index.css`.
+- Animated landing page (live ask → spec → SQL demo, moving background, scrolling examples), all disabled under `prefers-reduced-motion`.
+
+<img src="docs/screenshots/admin-catalog.png" width="49%"> <img src="docs/screenshots/chat-fullscreen.png" width="49%">
+<img src="docs/screenshots/mobile.png" width="98%">
 
 ## Roadmap
 | Phase | Deliverable |
@@ -292,4 +353,5 @@ Mailpit is a single `.exe` from github.com/axllent/mailpit/releases (`mailpit-wi
 | **P3** ✅ | React UI: dataset browser, request editor, live SQL, preview, approval badge, chat layout |
 | **P4** ✅ | LangGraph assistant: NL → Query Spec, filter resolver, repair loop, explainer, confirm gate, Postgres checkpoints |
 | **P5** ✅ | Requests, approval workflow, background worker (LISTEN/NOTIFY, COPY as reader), CSV delivery, Mailpit email |
-| P6 | Eval harness, diagrams, demo video |
+| **P6** ✅ | Assistant evaluation (30 golden cases), Insights dashboard |
+| **P7** ✅ | Admin console (catalog editor, data requests, users), role separation, resizable/full-screen/mobile layout, animated landing · *next: VPS deployment, demo video* |
