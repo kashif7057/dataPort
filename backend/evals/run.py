@@ -76,8 +76,10 @@ def check(case: dict, state: dict, today: date) -> list[tuple[str, bool, str]]:
     action = exp.get("action", "build")
     got_action = state.get("action") if state.get("status") != "needs_clarification" else "clarify"
 
-    if action == "answer":
-        out.append(("action", got_action == "answer", f"got {got_action}"))
+    if action in ("answer", "decline"):
+        out.append(("action", got_action == action, f"got {got_action}"))
+        if action == "decline":
+            out.append(("nothing built", spec is None, "built a spec" if spec else "none"))
         return out
     if action == "any":
         used = {spec["dataset"], *spec.get("joins", [])} if spec else set()
@@ -121,7 +123,29 @@ def check(case: dict, state: dict, today: date) -> list[tuple[str, bool, str]]:
     if "sort" in exp:
         s = spec.get("sort") or [{}]
         ok = s[0].get("column") == exp["sort"]["column"] and s[0].get("direction") == exp["sort"]["direction"]
+        if not ok and exp["sort"].get("measure"):      # summaries: sorting by the right measure under any name
+            names = {m.get("name") or f"{m['fn']}_{(m.get('column') or '').replace('.', '_')}": m for m in spec.get("measures") or []}
+            m = names.get(s[0].get("column"), {})
+            ok = [m.get("fn"), m.get("column")] == exp["sort"]["measure"] and s[0].get("direction") == exp["sort"]["direction"]
         out.append(("sort", ok, str(spec.get("sort"))))
+    # summaries
+    for fn, col in exp.get("measures", []):
+        ok = any(m.get("fn") == fn and (m.get("column") or None) == col for m in spec.get("measures") or [])
+        out.append((f"measure {fn}({col or '*'})", ok, str([(m.get('fn'), m.get('column')) for m in spec.get("measures") or []])))
+    for g in exp.get("group_by", []):
+        col, _, grain = g.partition(":")
+        ok = any(k.get("column") == col and (k.get("grain") or "") == grain for k in spec.get("group_by") or [])
+        out.append((f"group by {g}", ok, str(spec.get("group_by"))))
+    for w in exp.get("windows", []):
+        fn, _, rest = w.partition(":")
+        cands = [x for x in spec.get("windows") or [] if x.get("fn") in fn.split("|")]
+        ok = bool(cands)
+        if ok and rest:                               # e.g. "rank:vendors.state:3" = partition + top
+            part, _, top = rest.partition(":")
+            ok = any((not part or part in (x.get("partition_by") or [])) and (not top or x.get("top") == int(top)) for x in cands)
+        out.append((f"window {w}", ok, str(spec.get("windows"))))
+    if exp.get("row_cap"):
+        out.append(("row cap", spec.get("row_cap") == exp["row_cap"], str(spec.get("row_cap"))))
     return out
 
 
@@ -130,11 +154,18 @@ def main() -> None:
     p.add_argument("--case", help="run only this case id")
     p.add_argument("--user", default="analyst@dataport.local")
     p.add_argument("--sleep", type=float, default=1.0, help="seconds between cases")
+    p.add_argument("--from", dest="start", help="start at this case id (resume after a rate limit)")
+    p.add_argument("--category", help="run only this category, e.g. summary")
     a = p.parse_args()
 
     cases = yaml.safe_load((HERE / "golden.yaml").read_text(encoding="utf-8"))["cases"]
     if a.case:
         cases = [c for c in cases if c["id"] == a.case]
+    if a.category:
+        cases = [c for c in cases if c["category"] == a.category]
+    if a.start:
+        ids = [c["id"] for c in cases]
+        cases = cases[ids.index(a.start):]
     settings = get_settings()
     conn = psycopg.connect(settings.checkpoint_database_url, autocommit=True, row_factory=dict_row, prepare_threshold=None)
     uid = conn.execute("SELECT user_id FROM app.users WHERE email = %s", (a.user,)).fetchone()["user_id"]
@@ -150,6 +181,8 @@ def main() -> None:
         started = time.perf_counter()
         try:
             state = run_turn(deps, case["q"])
+            if state.get("llm_error"):              # the model never answered: not a pass or a fail
+                raise RuntimeError(f"LLM unavailable: {state['llm_error'][:160]}")
             r.checks = check(case, state, today)
             r.passed = all(ok for _, ok, _ in r.checks)
             r.action, r.spec, r.reply = state.get("action", ""), state.get("spec"), state.get("reply", "")
@@ -160,9 +193,13 @@ def main() -> None:
         r.tokens = sum(u.prompt_tokens + u.completion_tokens for u in usage)
         r.cost_usd = sum(u.cost_usd for u in usage)
         results.append(r)
-        mark = "PASS" if r.passed else "FAIL"
-        print(f"[{i:2}/{len(cases)}] {mark}  {r.id:<28} {r.latency_s:5.1f}s  "
+        mark = "PASS" if r.passed else ("ERROR" if r.error else "FAIL")
+        print(f"[{i:2}/{len(cases)}] {mark:<5} {r.id:<28} {r.latency_s:5.1f}s  "
               + ("" if r.passed else (r.error or "; ".join(f"{n}: {d}" for n, ok, d in r.checks if not ok))))
+        if r.error and "daily limit" in r.error:
+            results.pop()                           # not scored
+            print(f"\nStopped: the provider's daily token limit is used up. Resume later with --from {case['id']}")
+            break
         time.sleep(a.sleep)
 
     if results:

@@ -40,7 +40,8 @@ export function SqlView({ sql }: { sql: string }) {
 }
 
 function PreviewTable({ preview, details }: { preview: PreviewResult; details: Record<string, DatasetDetail> }) {
-  const meta = preview.columns.map((c) => details[c.dataset]?.columns.find((x) => x.name === c.column));
+  // totals and window results (dataset "") are numbers: right-aligned like measures
+  const meta = preview.columns.map((c) => c.dataset === "" ? { is_measure: true } : details[c.dataset]?.columns.find((x) => x.name === c.column));
   if (preview.rows.length === 0) {
     return <p className="rounded-xl border border-dashed border-line px-4 py-8 text-center text-sm text-muted">No rows match these filters.</p>;
   }
@@ -64,7 +65,8 @@ function PreviewTable({ preview, details }: { preview: PreviewResult; details: R
                   meta[i]?.is_measure && "text-right font-mono tabular-nums",
                   preview.columns[i].masked && "font-mono text-xs text-orange-ink/80",
                   v === null && "text-faint")}>
-                  {v === null ? "—" : meta[i]?.is_measure ? fmtNumber(v as string) : String(v)}
+                  {v === null ? "—" : typeof v === "number" && Number.isInteger(v) ? v.toLocaleString("en-IN")
+                    : meta[i]?.is_measure ? fmtNumber(v as string) : String(v)}
                 </td>
               ))}
             </tr>
@@ -182,7 +184,9 @@ export function ReviewPanel({ compiled, compiling, preview, previewing, issues, 
             <SectionTitle right={preview && (
               <span className="text-xs text-muted">
                 {preview.row_estimate.timed_out ? "Row count timed out"
-                  : `${fmtCount(preview.row_estimate.count)}${preview.row_estimate.exceeds_cap ? "+" : ""} rows match · showing ${preview.rows.length}`}
+                  : preview.is_summary
+                    ? `${fmtCount(preview.row_estimate.count)} result lines from ${fmtCount(preview.row_estimate.scanned ?? 0)} rows read · showing ${preview.rows.length}`
+                    : `${fmtCount(preview.row_estimate.count)}${preview.row_estimate.exceeds_cap ? "+" : ""} rows match · showing ${preview.rows.length}`}
               </span>)}>
               <span className="flex items-center gap-2"><Icon name="table" className="text-blue-light" /> Preview</span>
             </SectionTitle>

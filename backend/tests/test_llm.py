@@ -80,3 +80,36 @@ def test_usage_callback_failure_does_not_break_call():
 
     client = LLMClient("groq", "m", "k", transport=lambda *a: openai_reply('{"x": 1}'), on_usage=boom)
     assert client.complete_json("s", [], node="n") == {"x": 1}
+
+
+def test_daily_quota_fails_fast_without_retrying(monkeypatch):
+    """Groq's tokens-per-day limit answers 429 with Retry-After ~30 min: retrying now only wastes time."""
+    sleeps = []
+    monkeypatch.setattr("time.sleep", sleeps.append)
+    calls = []
+
+    def transport(url, headers, body):
+        calls.append(1)
+        raise urllib.error.HTTPError(url, 429, "rate limited", {"Retry-After": "1745"},
+                                     io.BytesIO(b'{"error":{"message":"tokens per day (TPD): Limit 200000"}}'))
+
+    c = LLMClient("groq", "m", "k", transport=transport)
+    with pytest.raises(LLMError) as e:
+        c.complete_json("s", [{"role": "user", "content": "q"}], node="understand")
+    assert e.value.rate_limited and "daily limit" in str(e.value) and len(calls) == 1 and sleeps == []
+
+
+def test_per_minute_limit_waits_the_full_retry_after(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr("time.sleep", sleeps.append)
+    n = {"i": 0}
+
+    def transport(url, headers, body):
+        n["i"] += 1
+        if n["i"] == 1:
+            raise urllib.error.HTTPError(url, 429, "rate limited", {"Retry-After": "31"}, io.BytesIO(b"tpm"))
+        return {"choices": [{"message": {"content": '{"ok": true}'}}], "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
+
+    c = LLMClient("groq", "m", "k", transport=transport)
+    assert c.complete_json("s", [{"role": "user", "content": "q"}], node="understand") == {"ok": True}
+    assert sleeps and sleeps[0] >= 31

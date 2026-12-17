@@ -114,8 +114,24 @@ export interface QuerySpec {
   time_range: TimeRange | null;
   sort: { column: string; direction: "asc" | "desc" }[];
   unmask?: string[];                 // personal-data columns asked to be unmasked (needs approval without a PII grant)
+  // summaries (leave select empty): totals grouped by keys, filters on totals, window calculations
+  group_by?: GroupKey[];
+  measures?: Measure[];
+  measure_filters?: MeasureFilter[];
+  windows?: WindowCalc[];
   row_cap: number;
   output: "csv" | "xlsx";
+}
+
+export type Grain = "day" | "week" | "month" | "quarter" | "year" | "fy";
+export type AggFn = "sum" | "count" | "count_distinct" | "avg" | "min" | "max";
+export type WindowFn = "rank" | "dense_rank" | "row_number" | "running_total" | "share_of_total"
+  | "change_vs_previous" | "pct_change_vs_previous" | "moving_avg_3";
+export interface GroupKey { column: string; grain?: Grain | null }
+export interface Measure { fn: AggFn; column?: string | null; name?: string | null }
+export interface MeasureFilter { measure: string; op: "eq" | "gte" | "lte" | "gt" | "lt" | "between"; values: string[] }
+export interface WindowCalc {
+  fn: WindowFn; measure: string; partition_by?: string[]; order?: "asc" | "desc"; top?: number | null; name?: string | null;
 }
 
 export interface OutputColumn {
@@ -136,11 +152,12 @@ export interface CompileResult {
   row_cap: number;
   time_window: [string, string] | null;
   approval_reasons: string[];
+  is_summary?: boolean;
 }
 
 export interface PreviewResult extends CompileResult {
   rows: (string | number | boolean | null)[][];
-  row_estimate: { count: number | null; exceeds_cap: boolean; timed_out: boolean };
+  row_estimate: { count: number | null; exceeds_cap: boolean; timed_out: boolean; scanned?: number | null };
   needs_approval: boolean;
 }
 

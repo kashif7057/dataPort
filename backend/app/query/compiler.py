@@ -11,6 +11,11 @@ Safety by construction
       filtered or sorted on without one (prevents "guess the value" probing).
 * Joins only follow curated many-to-one join definitions (no row fan-out).
 * Every query has ORDER BY (deterministic output) and a LIMIT capped by role.
+* Summaries (GROUP BY, totals, window functions) follow the same rules, plus:
+    - no grouping on, or totals over, personal data the user can't see unmasked,
+    - groups built from restricted data with fewer than MIN_GROUP_SIZE rows are suppressed
+      (an "average salary" of a one-person department is that person's salary),
+    - "top N per group" is the only derived table, generated here, never from text.
 
 The compiler is a pure function (spec, catalog snapshot, policy, today) -> CompiledQuery.
 """
@@ -22,10 +27,18 @@ from datetime import date, timedelta
 from typing import Any
 
 from .catalog_snapshot import CatalogSnapshot, ColumnInfo, DatasetInfo
-from .spec import Filter, QuerySpec, TimeRange
+from .spec import RANK_FNS, TIME_FNS, Filter, GroupKey, Measure, QuerySpec, TimeRange, Window
 from .values import DATE_TYPES, NUMERIC_TYPES, TEXT_TYPES, coerce
 
 ROLE_ROW_CAPS = {"analyst": 100_000, "approver": 500_000, "admin": 1_000_000}
+MIN_GROUP_SIZE = 5                 # smallest group shown when a summary touches restricted data
+
+_GRAIN_LABEL = {"day": "day", "week": "week", "month": "month", "quarter": "quarter", "year": "year", "fy": "FY"}
+_FN_LABEL = {"sum": "Total", "avg": "Average", "count": "Count of", "count_distinct": "Distinct",
+             "min": "Lowest", "max": "Highest"}
+_WIN_LABEL = {"rank": "Rank", "dense_rank": "Rank", "row_number": "Position", "running_total": "Running",
+              "share_of_total": "% share of", "change_vs_previous": "Change in", "pct_change_vs_previous": "% change in",
+              "moving_avg_3": "3-period avg of"}
 
 
 # ---------------------------------------------------------------- inputs / outputs
@@ -77,11 +90,15 @@ class CompiledQuery:
     summary: list[str]                       # plain-language description of what will be extracted
     warnings: list[str]
     time_window: tuple[date, date] | None    # inclusive
+    is_summary: bool = False
+    scan_count_sql: str | None = None        # summaries: counts the rows READ (approval is judged on those)
 
 
 # ---------------------------------------------------------------- helpers
 def quote_ident(name: str) -> str:
-    return '"' + name.replace('"', '""') + '"'
+    # '%' is doubled because the SQL is executed with bound parameters (psycopg treats a lone % as a
+    # placeholder); render_sql turns '%%' back into '%' for display. Headers like "% share of ..." need it.
+    return '"' + name.replace('"', '""').replace("%", "%%") + '"'
 
 
 def _escape_like(s: str) -> str:
@@ -353,6 +370,15 @@ class _Compiler:
             self.err("time_range.column", f"{col.display_name} is not a date column")
             return None, None
         start, end = resolve_time_window(tr, self.today)
+        # an "open-ended" range like 9999-12-31 would overflow the half-open bound below (and means nothing)
+        for name, d in (("start", start), ("end", end)):
+            if not (date(1990, 1, 1) <= d <= date(2100, 12, 31)):
+                self.err(f"time_range.{name}", f"{d.isoformat()} is outside 1990-2100; leave time_range out "
+                                                "if the user gave no period")
+                return None, None
+        if start > end:
+            self.err("time_range", f"the range starts ({start}) after it ends ({end})")
+            return None, None
         e = self.expr(ds, col)
         self.summary.append(f"{col.display_name} from {_fmt_date(start)} to {_fmt_date(end)}")
         # half-open interval also works for timestamp columns
@@ -385,17 +411,237 @@ class _Compiler:
         keys.append(f"t0.{quote_ident(self.base.primary_key)}")
         return "ORDER BY " + ", ".join(keys)
 
+
+    # -- summaries (GROUP BY / totals / windows) ---------------------------
+    def _full_ref(self, ref: str) -> str:
+        return ref if "." in ref else f"{self.spec.dataset}.{ref}"
+
+    def group_key(self, gk: GroupKey, i: int) -> tuple[str, str, bool] | None:
+        """-> (expression, header, is_time)"""
+        fld = f"group_by[{i}]"
+        r = self.resolve(gk.column, fld)
+        if r is None:
+            return None
+        ds, col = r
+        if self.pii_hidden(ds, col):
+            self.err(fld, f"grouping by personal data ({col.display_name}) requires PII access")
+            return None
+        e = self.expr(ds, col)
+        if gk.grain is None:
+            return e, col.display_name, col.is_date
+        if not col.is_date:
+            self.err(fld, f"'{gk.grain}' only applies to date columns; {col.display_name} is not a date")
+            return None
+        if gk.grain == "day":
+            out = f"({e})::date"
+        elif gk.grain == "fy":                     # Indian fiscal year, April to March: 'FY2026-27'
+            y = f"(EXTRACT(YEAR FROM {e})::int - CASE WHEN EXTRACT(MONTH FROM {e}) < 4 THEN 1 ELSE 0 END)"
+            out = f"'FY' || {y}::text || '-' || RIGHT(({y} + 1)::text, 2)"
+        else:                                      # constant from the Grain literal, never user text
+            out = f"date_trunc('{gk.grain}', {e})::date"
+        return out, f"{col.display_name} ({_GRAIN_LABEL[gk.grain]})", True
+
+    def measure(self, m: Measure, i: int) -> tuple[str, str] | None:
+        """-> (aggregate expression, header)"""
+        fld = f"measures[{i}]"
+        if m.fn == "count" and not m.column:
+            return "COUNT(1)", "Rows"
+        r = self.resolve(m.column or "", fld)
+        if r is None:
+            return None
+        ds, col = r
+        if self.pii_hidden(ds, col):
+            self.err(fld, f"totals over personal data ({col.display_name}) aren't allowed")
+            return None
+        numeric = col.data_type in NUMERIC_TYPES
+        if m.fn in ("sum", "avg") and not numeric:
+            self.err(fld, f"'{m.fn}' needs a number column; {col.display_name} is {col.data_type}")
+            return None
+        if m.fn in ("min", "max") and not (numeric or col.is_date):
+            self.err(fld, f"'{m.fn}' needs a number or date column; {col.display_name} is {col.data_type}")
+            return None
+        if m.fn in ("min", "max") and numeric and ds.sensitivity_level == "restricted" \
+                and not self.policy.is_domain_owner:
+            # the highest net pay of a department IS one person's salary, however big the group
+            self.err(fld, f"lowest/highest {col.display_name} would reveal one person's value in restricted data; "
+                          "use the average or total instead")
+            return None
+        e = self.expr(ds, col)
+        agg = {"sum": f"SUM({e})", "avg": f"ROUND(AVG({e}), 2)", "count": f"COUNT({e})",
+               "count_distinct": f"COUNT(DISTINCT {e})", "min": f"MIN({e})", "max": f"MAX({e})"}[m.fn]
+        return agg, f"{_FN_LABEL[m.fn]} {col.display_name}"
+
+    def compile_summary(self, from_lines: list[str], where: list[str], row_cap: int) -> tuple[str, list[OutputColumn], str]:
+        spec = self.spec
+        heads: set[str] = set()
+
+        def unique(h: str) -> str:
+            base, n = h, 2
+            while h in heads:
+                h, n = f"{base} ({n})", n + 1
+            heads.add(h)
+            return h
+
+        outputs: list[OutputColumn] = []
+        select: list[str] = []
+        keys: list[tuple[str, str, str, bool]] = []         # (full ref, expr, header, is_time)
+        for i, gk in enumerate(spec.group_by):
+            got = self.group_key(gk, i)
+            if got is None:
+                continue
+            e, h, is_time = got
+            h = unique(h)
+            keys.append((self._full_ref(gk.column), e, h, is_time))
+            select.append(f"    {e} AS {quote_ident(h)}")
+            ds_code, col = self._full_ref(gk.column).split(".", 1)
+            outputs.append(OutputColumn(header=h, dataset=ds_code, column=col, masked=False))
+
+        measures: dict[str, tuple[str, str]] = {}           # ref -> (agg, header)
+        for i, m in enumerate(spec.measures):
+            got = self.measure(m, i)
+            if got is None:
+                continue
+            agg, h = got
+            h = unique(h)
+            measures[m.ref] = (agg, h)
+            select.append(f"    {agg} AS {quote_ident(h)}")
+            outputs.append(OutputColumn(header=h, dataset="", column=m.ref, masked=False))
+
+        time_key = next((k for k in keys if k[3]), None)
+        windows: dict[str, str] = {}                         # ref -> header
+        tops: list[tuple[str, int]] = []
+        for i, w in enumerate(spec.windows):
+            fld = f"windows[{i}]"
+            if w.measure not in measures:
+                self.err(fld, f"unknown measure '{w.measure}' (use one of: {', '.join(measures) or 'none'})")
+                continue
+            part_exprs = []
+            for p in w.partition_by:
+                k = next((k for k in keys if k[0] == self._full_ref(p)), None)
+                if k is None:
+                    self.err(fld, f"'{p}' must also be in group_by to rank or total within it")
+                else:
+                    part_exprs.append(k[1])
+            part = f"PARTITION BY {', '.join(part_exprs)} " if part_exprs else ""
+            agg, mh = measures[w.measure]
+            if w.fn in TIME_FNS:
+                if time_key is None:
+                    self.err(fld, "running totals, period changes and moving averages need a date in group_by "
+                                  "(e.g. invoice_date by month)")
+                    continue
+                tk = time_key[1]
+            if w.fn in RANK_FNS:
+                fn = {"rank": "RANK()", "dense_rank": "DENSE_RANK()", "row_number": "ROW_NUMBER()"}[w.fn]
+                tiebreak = "".join(f", {k[1]}" for k in keys) if w.fn == "row_number" else ""
+                e = f"{fn} OVER ({part}ORDER BY {agg} {w.order.upper()}{tiebreak})"
+            elif w.fn == "running_total":
+                e = f"SUM({agg}) OVER ({part}ORDER BY {tk} ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"
+            elif w.fn == "share_of_total":
+                e = f"ROUND(100.0 * {agg} / NULLIF(SUM({agg}) OVER ({part.strip()}), 0), 2)"
+            elif w.fn == "change_vs_previous":
+                e = f"{agg} - LAG({agg}) OVER ({part}ORDER BY {tk})"
+            elif w.fn == "pct_change_vs_previous":
+                prev = f"LAG({agg}) OVER ({part}ORDER BY {tk})"
+                e = f"ROUND(100.0 * ({agg} - {prev}) / NULLIF({prev}, 0), 2)"
+            else:                                            # moving_avg_3
+                e = f"ROUND(AVG({agg}) OVER ({part}ORDER BY {tk} ROWS BETWEEN 2 PRECEDING AND CURRENT ROW), 2)"
+            label = f"{_WIN_LABEL[w.fn]} {mh}" if w.fn not in RANK_FNS else f"{_WIN_LABEL[w.fn]} by {mh}"
+            if w.partition_by:
+                label += " within " + ", ".join(k[2] for k in keys if k[0] in {self._full_ref(p) for p in w.partition_by})
+            h = unique(label)
+            windows[w.ref] = h
+            select.append(f"    {e} AS {quote_ident(h)}")
+            outputs.append(OutputColumn(header=h, dataset="", column=w.ref, masked=False))
+            if w.top:
+                tops.append((h, w.top))
+            self.summary.append(h + (f" (top {w.top})" if w.top else ""))
+
+        having = []
+        for i, mf in enumerate(spec.measure_filters):
+            fld = f"measure_filters[{i}]"
+            if mf.measure not in measures:
+                self.err(fld, f"unknown measure '{mf.measure}'")
+                continue
+            agg, mh = measures[mf.measure]
+            try:
+                vals = [coerce(v, "numeric") for v in mf.values]
+            except ValueError as ex:
+                self.err(fld, f"{mh}: {ex}")
+                continue
+            op = {"eq": "=", "gte": ">=", "lte": "<=", "gt": ">", "lt": "<"}.get(mf.op)
+            if op:
+                having.append(f"{agg} {op} {self.param(vals[0])}")
+                self.summary.append(f"Only groups where {mh} {op} {vals[0]}")
+            else:
+                lo, hi = sorted(vals)
+                having.append(f"{agg} BETWEEN {self.param(lo)} AND {self.param(hi)}")
+                self.summary.append(f"Only groups where {mh} is between {lo} and {hi}")
+
+        used = [self.snap.datasets[c] for c in self.aliases]
+        if any(d.sensitivity_level == "restricted" for d in used):
+            having.append(f"COUNT(1) >= {self.param(MIN_GROUP_SIZE)}")
+            self.summary.append(f"Groups with fewer than {MIN_GROUP_SIZE} rows are hidden (restricted data)")
+
+        # ORDER BY output names: group keys, measures, windows (all by their header)
+        by_ref = {k[0]: k[2] for k in keys} | {r: h for r, (_, h) in measures.items()} | windows
+        order: list[str] = []
+        for i, srt in enumerate(spec.sort):
+            ref = srt.column if srt.column in by_ref else self._full_ref(srt.column)
+            if ref not in by_ref:
+                self.err(f"sort[{i}]", f"sort by a group_by column, a measure or a window name, not '{srt.column}'")
+                continue
+            order.append(f"{quote_ident(by_ref[ref])} {srt.direction.upper()}")
+        if not order:                                        # sensible defaults
+            rank_w = [w for w in spec.windows if w.fn in RANK_FNS and w.ref in windows]
+            if rank_w:
+                order = [quote_ident(k[2]) for k in keys if k[0] in {self._full_ref(p) for p in rank_w[0].partition_by}]
+                order.append(quote_ident(windows[rank_w[0].ref]))
+            elif time_key is not None:
+                order = [quote_ident(time_key[2])]
+            elif measures:
+                order = [f"{quote_ident(next(iter(measures.values()))[1])} DESC"]
+        order += [quote_ident(k[2]) for k in keys]           # deterministic tie-break
+        seen_o: set[str] = set()
+        order = [o for o in order if not (o.rsplit(" ", 1)[0] if o.endswith((" ASC", " DESC")) else o) in seen_o
+                 and not seen_o.add(o.rsplit(" ", 1)[0] if o.endswith((" ASC", " DESC")) else o)]
+
+        if keys:
+            self.summary.insert(1, "Grouped by " + ", ".join(k[2] for k in keys))
+        else:
+            self.summary.insert(1, "One line of totals (no grouping)")
+        self.summary.insert(2, "Totals: " + ", ".join(h for _, h in measures.values()))
+
+        body = "\n".join(from_lines)
+        if where:
+            body += "\nWHERE " + "\n  AND ".join(where)
+        scan = "SELECT COUNT(1) AS n\n" + body
+        inner = "SELECT\n" + ",\n".join(select) + "\n" + body
+        if keys:
+            inner += "\nGROUP BY " + ", ".join(k[1] for k in keys)
+        if having:
+            inner += "\nHAVING " + "\n  AND ".join(having)
+        if tops:
+            # "top N per group": the one derived table DataPort generates. Outer query only filters + orders.
+            outer_cols = [o.header for o in outputs]
+            sql = ("SELECT\n" + ",\n".join(f"    q.{quote_ident(h)}" for h in outer_cols)
+                   + "\nFROM (\n" + inner + "\n) AS q"
+                   + "\nWHERE " + " AND ".join(f"q.{quote_ident(h)} <= {self.param(n)}" for h, n in tops)
+                   + "\nORDER BY " + ", ".join(f"q.{o}" for o in order) + f"\nLIMIT {int(row_cap)}")
+        else:
+            sql = inner + "\nORDER BY " + ", ".join(order) + f"\nLIMIT {int(row_cap)}"
+        return sql, outputs, scan
+
     # -- main ------------------------------------------------------------
     def compile(self) -> CompiledQuery:
+        summary_mode = self.spec.is_summary
         from_lines = self.from_clause()
-        unmask_needs = self.resolve_unmask() if self.base is not None else []
-        outputs, select_exprs = self.select_clause()
+        unmask_needs = self.resolve_unmask() if self.base is not None and not summary_mode else []
+        outputs, select_exprs = ([], []) if summary_mode else self.select_clause()
         where = [w for i, f in enumerate(self.spec.filters) if (w := self.filter_clause(f, i))]
         time_sql, window = self.time_clause()
         if time_sql:
             where.append(time_sql)
         where += self.policy_clauses()
-        order = self.order_clause()
 
         cap = ROLE_ROW_CAPS.get(self.policy.role, ROLE_ROW_CAPS["analyst"])
         row_cap = self.spec.row_cap
@@ -403,13 +649,19 @@ class _Compiler:
             self.warnings.append(f"Row cap lowered from {row_cap:,} to {cap:,} (limit for role {self.policy.role})")
             row_cap = cap
 
-        if self.issues:
-            raise SpecError(self.issues)
-
-        sql = "SELECT\n" + ",\n".join(select_exprs) + "\n" + "\n".join(from_lines)
-        if where:
-            sql += "\nWHERE " + "\n  AND ".join(where)
-        sql += f"\n{order}\nLIMIT {int(row_cap)}"
+        scan_sql = None
+        if summary_mode:
+            sql, outputs, scan_sql = self.compile_summary(from_lines, where, row_cap)
+            if self.issues:
+                raise SpecError(self.issues)
+        else:
+            order = self.order_clause()
+            if self.issues:
+                raise SpecError(self.issues)
+            sql = "SELECT\n" + ",\n".join(select_exprs) + "\n" + "\n".join(from_lines)
+            if where:
+                sql += "\nWHERE " + "\n  AND ".join(where)
+            sql += f"\n{order}\nLIMIT {int(row_cap)}"
 
         used = [self.snap.datasets[c] for c in self.aliases]
         # A PII grant or owning the domain is itself the approval for personal data; only extra asks need one.
@@ -421,12 +673,13 @@ class _Compiler:
         owner = self.policy.is_domain_owner
         if owner:
             reasons = []
-        self.summary.append(f"At most {row_cap:,} rows")
+        self.summary.append(f"At most {row_cap:,} rows" if not summary_mode else f"At most {row_cap:,} result lines")
 
         return CompiledQuery(
             sql=sql, params=self.params, columns=outputs, datasets=list(self.aliases),
             tables=[f"{d.physical_schema}.{d.physical_table}" for d in used], row_cap=row_cap,
             approval_reasons=reasons, self_approved=owner, summary=self.summary, warnings=self.warnings, time_window=window,
+            is_summary=summary_mode, scan_count_sql=scan_sql,
         )
 
 

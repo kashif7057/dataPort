@@ -10,6 +10,7 @@ Flow:  ingest -> understand -> resolve_filters -> validate -> explain -> respond
 from __future__ import annotations
 
 import json
+import re
 import logging
 import operator
 from dataclasses import dataclass
@@ -39,7 +40,8 @@ class AgentState(TypedDict, total=False):
     user_message: str                               # current user turn
     spec: dict | None                               # last accepted spec (what the editor shows)
     draft: dict | None                              # spec being built this turn
-    action: str                                     # build | answer | clarify
+    action: str                                     # build | answer | clarify | decline
+    llm_error: str                                  # set when the model couldn't be reached (evals: not a real answer)
     assumptions: list[str]
     notes: list[str]                                # corrections made deterministically
     issues: list[dict]                              # [{field, message}]
@@ -84,10 +86,30 @@ def _normalize_spec(raw: dict | None, previous: dict | None) -> dict | None:
         tr = {k: tr.get(k) for k in ("preset", "column", "start", "end") if tr.get(k) is not None}
     sort = [s for s in (raw.get("sort") or []) if isinstance(s, dict) and s.get("column")]
     row_cap = raw.get("row_cap") or (previous or {}).get("row_cap") or 100_000
+
+    def pick(d: Any, keys: tuple[str, ...]) -> dict:
+        return {k: d[k] for k in keys if isinstance(d, dict) and d.get(k) not in (None, "", [])}
+
+    group_by = [{"column": g} if isinstance(g, str) else pick(g, ("column", "grain")) for g in raw.get("group_by") or []]
+    measures = []
+    for m in raw.get("measures") or []:
+        m = pick(m, ("fn", "column", "name"))
+        if m.get("column") in ("*", "rows"):
+            m.pop("column")
+        if m.get("fn"):
+            measures.append(m)
+    windows = [pick(w, ("fn", "measure", "partition_by", "order", "top", "name")) for w in raw.get("windows") or []]
+    mfilters = [{**pick(f, ("measure", "op")), "values": [str(v) for v in (f.get("values") or [f.get("value", "")])]}
+                for f in raw.get("measure_filters") or [] if isinstance(f, dict)]
+    summary = bool(measures or group_by)
+    select = [] if summary else [str(s) for s in raw.get("select") or []]
+    unmask = raw.get("unmask", (previous or {}).get("unmask") or [])
     return {
         "spec_version": 1, "dataset": str(raw["dataset"]), "joins": [str(j) for j in raw.get("joins") or []],
-        "select": [str(s) for s in raw.get("select") or []], "filters": filters, "time_range": tr,
+        "select": select, "filters": filters, "time_range": tr,
         "sort": [{"column": str(s["column"]), "direction": "desc" if s.get("direction") == "desc" else "asc"} for s in sort],
+        "unmask": [] if summary else [str(u) for u in unmask if str(u) in select],
+        "group_by": group_by, "measures": measures, "measure_filters": mfilters, "windows": windows,
         "row_cap": int(row_cap), "output": "csv",
     }
 
@@ -126,12 +148,28 @@ def understand(state: AgentState, deps: Deps) -> dict:
         out = deps.llm.complete_json(system, msgs, node="understand")
     except LLMError as e:
         log.warning("understand failed: %s", e)
-        return {"action": "clarify", "question": "The assistant is unavailable right now. "
-                "You can still build the request with the editor on the left.", "issues": []}
+        busy = "has reached its usage limit for now" if e.rate_limited else "is unavailable right now"
+        return {"action": "clarify", "llm_error": str(e), "issues": [],
+                "question": f"The assistant {busy}. You can still build the request with the editor."}
 
-    action = out.get("action") if out.get("action") in ("build", "answer", "clarify") else "build"
+    # "How many vendors did we pay…" is a request for numbers, not a question about the catalog: if the
+    # model answered in words, ask it once more to build the summary instead.
+    if out.get("action") == "answer" and _asks_for_numbers(state["user_message"]):
+        try:
+            out = deps.llm.complete_json(system, [*msgs, {"role": "assistant", "content": json.dumps(out)},
+                                                  {"role": "user", "content": prompts.NUMBERS_NUDGE}],
+                                         node="understand")
+        except LLMError as e:
+            log.warning("understand retry failed: %s", e)
+
+    action = out.get("action") if out.get("action") in ("build", "answer", "clarify", "decline") else "build"
     update: dict[str, Any] = {"action": action, "assumptions": [str(a) for a in out.get("assumptions") or []][:6],
                               "answer": str(out.get("answer") or ""), "question": str(out.get("question") or "")}
+    # Second line of defence: a free-text answer to a message that mentions nothing in the catalog
+    # (no dataset, column, synonym or DataPort word) is treated as off-topic, whatever the model said.
+    if action == "answer" and not current and not is_on_topic(deps.conn, state["user_message"]):
+        log.info("answer to off-topic message suppressed")
+        action = update["action"] = "decline"
     if action != "build":
         return {**update, "issues": []}
 
@@ -144,6 +182,49 @@ def understand(state: AgentState, deps: Deps) -> dict:
     except ValidationError as e:
         return {**update, "draft": draft, "issues": _pydantic_issues(e), "attempts": state.get("attempts", 0) + 1}
     return {**update, "draft": draft, "issues": []}
+
+
+_GENERAL_WORDS = {
+    "data", "dataset", "datasets", "column", "columns", "field", "fields", "table", "tables", "extract", "extracts",
+    "report", "request", "requests", "approve", "approval", "approver", "mask", "masked", "pii", "csv", "export",
+    "dataport", "catalog", "finance", "payroll", "rows", "row", "filter", "filters", "hello", "hi", "hey",
+    "fy", "quarter", "month", "gst", "tds", "inr", "lakh", "crore", "amount",
+}
+_STOP = {"the", "a", "an", "of", "in", "on", "for", "to", "and", "or", "is", "are", "was", "were", "who", "me",
+         "my", "it", "this", "that", "with", "by", "at", "be", "do", "does", "did", "you", "your", "i", "we", "please"}
+
+
+def _words(text: str) -> set[str]:
+    import re
+    return {w for w in re.findall(r"[a-z]+", text.lower()) if len(w) > 2 and w not in _STOP}
+
+
+_NUMBER_CUES = re.compile(r"\b(how many|how much|number of|count of|total|sum of|average|avg|top \d+|biggest|largest|"
+                          r"highest|lowest|rank|share of|per (month|quarter|year|state|vendor)|by (month|quarter|year))\b")
+
+
+def _asks_for_numbers(message: str) -> bool:
+    m = message.lower()
+    return bool(_NUMBER_CUES.search(m)) and not re.search(r"\b(mean|means|meaning|what is the|define|definition)\b", m)
+
+
+def is_on_topic(conn: Connection, message: str) -> bool:
+    """True if the message shares a word with the catalog vocabulary or DataPort's own vocabulary."""
+    rows = conn.execute(
+        """SELECT d.code || ' ' || d.name || ' ' || coalesce(dm.name, '') || ' ' ||
+                  coalesce(string_agg(c.name || ' ' || c.display_name || ' ' || array_to_string(c.synonyms, ' '), ' '), '') AS v
+             FROM catalog.dataset d JOIN catalog.domain dm USING (domain_id)
+             LEFT JOIN catalog.column_meta c USING (dataset_id)
+            GROUP BY d.code, d.name, dm.name""").fetchall()
+    vocab = set(_GENERAL_WORDS)
+    for r in rows:
+        vocab |= _words(r["v"].replace("_", " "))
+    vocab |= {w[:-1] for w in vocab if w.endswith("s")}           # vendors -> vendor
+    import re
+    if re.match(r"\s*(hi|hey|hello|good (morning|afternoon|evening))\b", message.lower()) or "what can you" in message.lower():
+        return True                                                  # greetings / "what can you do?"
+    msg = _words(message)
+    return bool(msg & vocab or {w[:-1] for w in msg if w.endswith("s")} & vocab)
 
 
 def resolve_filters(state: AgentState, deps: Deps) -> dict:
@@ -227,7 +308,10 @@ def explain(state: AgentState, deps: Deps) -> dict:
 
 def respond(state: AgentState, deps: Deps) -> dict:
     action = state.get("action")
-    if action == "answer":
+    if action == "decline":
+        # fixed text: the model's own words are never shown for an off-topic message
+        reply, status = prompts.DECLINE, "answered"
+    elif action == "answer":
         reply, status = state.get("answer") or "I'm not sure.", "answered"
     elif action == "clarify":
         reply, status = state.get("question") or "Could you tell me a bit more?", "needs_clarification"
@@ -246,7 +330,7 @@ def respond(state: AgentState, deps: Deps) -> dict:
 
 # ---------------------------------------------------------------- routing
 def after_understand(state: AgentState) -> str:
-    if state.get("action") in ("answer", "clarify"):
+    if state.get("action") in ("answer", "clarify", "decline"):
         return "respond"
     if state.get("issues"):
         return "understand" if state.get("attempts", 0) < MAX_REPAIRS else "respond"

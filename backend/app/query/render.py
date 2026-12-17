@@ -7,7 +7,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-_PLACEHOLDER = re.compile(r"%\((\w+)\)s")
+_PLACEHOLDER = re.compile(r"%\((\w+)\)s|%%")
 
 
 def literal(v: Any) -> str:
@@ -27,4 +27,5 @@ def literal(v: Any) -> str:
 
 
 def render_sql(sql: str, params: dict[str, Any]) -> str:
-    return _PLACEHOLDER.sub(lambda m: literal(params[m.group(1)]), sql)
+    # one pass, so a '%%' inside an inlined value is never touched: placeholders -> literals, '%%' -> '%'
+    return _PLACEHOLDER.sub(lambda m: literal(params[m.group(1)]) if m.group(1) else "%", sql)

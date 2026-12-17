@@ -74,6 +74,12 @@ export function normalizeFilterValues(f: SpecFilter): string[] {
 }
 
 /** Filters still being typed (empty values) are not sent to the API. */
+export const isSummary = (spec: QuerySpec) => (spec.measures?.length ?? 0) > 0 || (spec.group_by?.length ?? 0) > 0;
+
+/** Reference name the API uses for a measure (sort, filters on totals and windows point at it). */
+export const measureRef = (m: { fn: string; column?: string | null; name?: string | null }) =>
+  m.name || (!m.column ? "row_count" : `${m.fn}_${m.column.replace(".", "_")}`);
+
 export function sendableSpec(spec: QuerySpec): QuerySpec {
   const filters = spec.filters
     .map((f) => ({ ...f, values: normalizeFilterValues(f) }))
@@ -84,7 +90,15 @@ export function sendableSpec(spec: QuerySpec): QuerySpec {
   let time_range: TimeRange | null = spec.time_range;
   if (time_range?.preset === "custom" && !(time_range.start && time_range.end)) time_range = null;
   const unmask = (spec.unmask ?? []).filter((r) => spec.select.includes(r));
-  return { ...spec, filters, time_range, unmask };
+  if (isSummary(spec)) {
+    const refs = new Set((spec.measures ?? []).map(measureRef));
+    return {
+      ...spec, filters, time_range, unmask: [], select: [],
+      measure_filters: (spec.measure_filters ?? []).filter((f) => refs.has(f.measure) && f.values.every((v) => v.trim() !== "")),
+      windows: (spec.windows ?? []).filter((w) => refs.has(w.measure)),
+    };
+  }
+  return { ...spec, filters, time_range, unmask, group_by: [], measures: [], measure_filters: [], windows: [] };
 }
 
 /** Remove every reference to a dataset that is no longer joined. */
@@ -97,6 +111,9 @@ export function dropDatasetRefs(spec: QuerySpec, code: string): QuerySpec {
     filters: spec.filters.filter((f) => !f.column.startsWith(prefix)),
     sort: spec.sort.filter((s) => !s.column.startsWith(prefix)),
     unmask: (spec.unmask ?? []).filter((s) => !s.startsWith(prefix)),
+    group_by: (spec.group_by ?? []).filter((g) => !g.column.startsWith(prefix)),
+    measures: (spec.measures ?? []).filter((m) => !m.column?.startsWith(prefix)),
+    windows: (spec.windows ?? []).map((w) => ({ ...w, partition_by: (w.partition_by ?? []).filter((p) => !p.startsWith(prefix)) })),
     time_range: spec.time_range?.column?.startsWith(prefix) ? { ...spec.time_range, column: null } : spec.time_range,
   };
 }

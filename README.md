@@ -132,7 +132,6 @@ pytest -v                             # unit + integration tests
 | Email | Role | Sees |
 |---|---|---|
 | `analyst@dataport.local` | analyst | Finance |
-| `analyst.south@dataport.local` | analyst | Finance, **South region only** (row-level policy) |
 | `approver@dataport.local` | approver | Owns Finance + Payroll: approves analysts' requests, own requests self-approved, unmasked vendor PII |
 | `admin@dataport.local` | admin | Platform admin: catalog, new-data requests, users, insights. **Cannot query or approve data** |
 
@@ -323,7 +322,7 @@ The admin role runs the **data platform** and never sees business rows, which is
 - **Export catalog.yaml**: the catalog stays code. Edits made in the UI are exported in the loader's format so they can be committed; re-running `load_catalog` otherwise overwrites them.
 - **Data requests**: any data user can ask for a dataset that isn't in the catalog (*My requests → Request new data*). Admins triage it (open → in progress → available / declined with a required note); the requester gets an email and sees the note.
 - **Data requests** can ask for a **new dataset** or **a column in an existing dataset** (also from the column picker: *Missing a column?*). Adding a column stays a code change: migration → `catalog.yaml` → `load_catalog` (which refuses a mismatch).
-- **Users & access** (read-only): domains, personal-data access, each row-level policy with its **exact allowed values**, and **Check rows visible**: per dataset, how many rows this user can see out of the total, computed by compiling a one-column query with the user's real policy (the same compiler as their extracts) and counting it. Admins see counts, never rows. This check is how a missing policy on *Vendor Payments* for the South analyst was found and fixed.
+- **Users & access** (read-only): domains, personal-data access, each row-level policy with its **exact allowed values**, and **Check rows visible**: per dataset, how many rows this user can see out of the total, computed by compiling a one-column query with the user's real policy (the same compiler as their extracts) and counting it. Admins see counts, never rows.
 
 | Method | Path | Who |
 |---|---|---|
@@ -344,6 +343,36 @@ The admin role runs the **data platform** and never sees business rows, which is
 <img src="docs/screenshots/admin-catalog.png" width="49%"> <img src="docs/screenshots/chat-fullscreen.png" width="49%">
 <img src="docs/screenshots/mobile.png" width="98%">
 
+### Staying on topic
+The assistant only helps with DataPort data. The prompt gives it a `decline` action for anything else (general knowledge, sport, coding, writing, jokes), and the reply for it is a **fixed text**, so the model's own words are never shown for an off-topic message. A second, deterministic check turns any free-text answer to a message that shares no word with the catalog (dataset/column names, synonyms, DataPort terms) into a decline, even if the model tried to answer. Requests for totals or rankings get the row-level extract that contains them, with a note that DataPort extracts rows. Five off-topic cases were added to the evals (35 total).
+
+## Phase 8: Summaries ("what", not "why")
+
+DataPort now answers **what** questions: totals, counts, averages, rankings and trends for any period and filters. It still doesn't answer **why** ("why did spend go up?" gets the most useful *what* breakdown, with a note that it can't explain causes).
+
+The Query Spec gained four optional parts; the AI still only fills JSON and the compiler still writes all SQL:
+
+| Spec field | SQL | Example |
+|---|---|---|
+| `group_by` (with `grain`: day/week/month/quarter/year/**fy**) | `GROUP BY`, `date_trunc`, Indian FY label | revenue by month / per financial year |
+| `measures` (sum, count, count_distinct, avg, min, max) | aggregates | total invoice value, number of vendors |
+| `measure_filters` | `HAVING` | vendors whose overdue total > 25 lakh |
+| `windows` (rank, dense_rank, row_number, share_of_total, running_total, change_vs_previous, pct_change_vs_previous, moving_avg_3) with `partition_by` and `top` | window functions; top-N per group = one generated derived table | top 3 vendors **in each state**, running total, % change vs last month |
+
+Safety rules for summaries:
+- **No grouping by, or totals over, personal data** the user can't see unmasked.
+- **Small groups are hidden on restricted data** (payroll): `HAVING COUNT(1) >= 5`, so an "average salary" can't single out one person.
+- **Approval is judged on rows read, not rows returned**: a summary that reads more than `APPROVAL_SCAN_THRESHOLD` (250,000) source rows needs an approver, even if it returns 3 lines.
+- The sqlglot validator still fails closed; the only nesting it accepts is the compiler's one derived table for top-N, and everything inside it is checked like any query.
+- **No lowest/highest of a number in restricted data** except for the domain owner: the highest net pay of a department is one person's salary however big the group. Averages and totals are fine.
+
+Other limits:
+- **Assistant rate limit**: 30 messages per user per 10 minutes (`CHAT_RATE_LIMIT`, `CHAT_RATE_WINDOW_SECONDS`), counted from `app.llm_usage` so it holds across API processes; the 31st gets a 429 and a pointer to the editor.
+
+**Known limitation (by design for this project): differencing.** Two summaries that differ by one person, e.g. a department's total pay with and without one grade, can still reveal that person's value even with a minimum group size. Real defences (differential privacy noise, query auditing that tracks overlapping groups) are out of scope; the owner-only rule on restricted data and the audit log of every query are the mitigations here.
+
+In the editor, *Columns* has a **List rows / Summarise** switch; Summarise shows Group by, Totals, Rankings & trends and "Only show groups where". The assistant fills the same fields from questions like "top 3 vendors in each state by spend this FY". Eight summary cases were added to the evals (43 total).
+
 ## Roadmap
 | Phase | Deliverable |
 |---|---|
@@ -354,4 +383,5 @@ The admin role runs the **data platform** and never sees business rows, which is
 | **P4** ✅ | LangGraph assistant: NL → Query Spec, filter resolver, repair loop, explainer, confirm gate, Postgres checkpoints |
 | **P5** ✅ | Requests, approval workflow, background worker (LISTEN/NOTIFY, COPY as reader), CSV delivery, Mailpit email |
 | **P6** ✅ | Assistant evaluation (30 golden cases), Insights dashboard |
-| **P7** ✅ | Admin console (catalog editor, data requests, users), role separation, resizable/full-screen/mobile layout, animated landing · *next: VPS deployment, demo video* |
+| **P7** ✅ | Admin console (catalog editor, data requests, users), role separation, resizable/full-screen/mobile layout, animated landing, light/dark themes, off-topic guard |
+| **P8** ✅ | Summaries: GROUP BY, totals, HAVING, window functions, top-N per group, small-group suppression, approval on rows read, owner-only min/max on restricted data, assistant rate limit · *next: VPS deployment, demo video* |

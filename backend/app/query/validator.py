@@ -18,8 +18,10 @@ _FORBIDDEN = tuple(t for t in (getattr(exp, n, None) for n in (
     "Use", "Pragma", "LoadData", "Lock", "With", "Union", "Except", "Intersect", "Star",
 )) if t is not None)
 
-# Functions sqlglot does not know natively are parsed as Anonymous. Only these are allowed.
-_ALLOWED_ANONYMOUS = {"HMAC", "ENCODE", "CURRENT_SETTING"}
+# Functions sqlglot does not know natively are parsed as Anonymous. Only these are allowed
+# (the window/date/rounding names are listed in case a sqlglot version doesn't know them).
+_ALLOWED_ANONYMOUS = {"HMAC", "ENCODE", "CURRENT_SETTING", "RANK", "DENSE_RANK", "ROW_NUMBER", "LAG",
+                      "DATE_TRUNC", "RIGHT", "NULLIF", "ROUND"}
 _ALLOWED_SETTINGS = {"dataport.pii_key"}
 
 
@@ -40,10 +42,24 @@ def validate_sql(sql: str, allowed_tables: set[str], max_limit: int) -> None:
     if not isinstance(root, exp.Select):
         raise SqlRejected(f"only SELECT is allowed, got {type(root).__name__}")
 
+    # The only nesting allowed is the compiler's "top N per group" shape: the outer query reads ONE
+    # derived table (FROM (SELECT ...) AS q) and nothing else; everything inside is checked like any query.
+    allowed_selects, allowed_subqueries = {id(root)}, set()
+    frm = root.args.get("from") or root.args.get("from_")
+    if frm is not None and isinstance(frm.this, exp.Subquery):
+        inner = frm.this.this
+        if not isinstance(inner, exp.Select) or root.args.get("joins"):
+            raise SqlRejected("only a single derived table is allowed")
+        if root.args.get("group") or root.args.get("having"):
+            raise SqlRejected("the outer query may only filter and order")
+        allowed_selects.add(id(inner))
+        allowed_subqueries.add(id(frm.this))
+
     for node in root.find_all(exp.Expression):
         if isinstance(node, _FORBIDDEN):
             raise SqlRejected(f"forbidden construct: {type(node).__name__}")
-        if isinstance(node, exp.Subquery) or (isinstance(node, exp.Select) and node is not root):
+        if (isinstance(node, exp.Subquery) and id(node) not in allowed_subqueries) or \
+                (isinstance(node, exp.Select) and id(node) not in allowed_selects):
             raise SqlRejected("subqueries are not allowed")
 
     tables = {f"{t.db}.{t.name}".lower() for t in root.find_all(exp.Table)}

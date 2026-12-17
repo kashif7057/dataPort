@@ -24,6 +24,19 @@ SPECS = [
          time_range={"preset": "current_fy"}, sort=[{"column": "total_amount", "direction": "desc"}]),
     dict(dataset="vendors", select=["vendor_name", "contact_phone", "bank_account_no"],
          filters=[{"column": "msme_registered", "op": "eq", "values": ["yes"]}]),
+    # summaries: GROUP BY, HAVING, windows, fiscal-year buckets, and the generated top-N derived table
+    dict(dataset="invoices", joins=["vendors"], time_range={"preset": "current_fy"},
+         group_by=[{"column": "vendors.state"}, {"column": "vendors.vendor_name"}],
+         measures=[{"fn": "sum", "column": "total_amount", "name": "spend"}, {"fn": "count"}],
+         measure_filters=[{"measure": "spend", "op": "gte", "values": ["1 lakh"]}],
+         windows=[{"fn": "rank", "measure": "spend", "partition_by": ["vendors.state"], "top": 3},
+                  {"fn": "share_of_total", "measure": "spend", "partition_by": ["vendors.state"]}]),
+    dict(dataset="invoices", group_by=[{"column": "invoice_date", "grain": "month"}, {"column": "invoice_date", "grain": "fy"}],
+         measures=[{"fn": "sum", "column": "total_amount", "name": "rev"}, {"fn": "avg", "column": "total_amount"},
+                   {"fn": "count_distinct", "column": "vendor_id"}, {"fn": "max", "column": "invoice_date"}],
+         windows=[{"fn": "running_total", "measure": "rev"}, {"fn": "change_vs_previous", "measure": "rev"},
+                  {"fn": "pct_change_vs_previous", "measure": "rev"}, {"fn": "moving_avg_3", "measure": "rev"},
+                  {"fn": "dense_rank", "measure": "rev"}, {"fn": "row_number", "measure": "rev"}]),
 ]
 
 
@@ -36,6 +49,11 @@ def test_compiler_output_is_accepted(snapshot, analyst, south_analyst, spec):
 
 @pytest.mark.parametrize("sql,reason", [
     ("SELECT t0.invoice_id FROM warehouse.invoices AS t0 LIMIT 10; DELETE FROM warehouse.invoices", "one statement"),
+    ("SELECT q.a FROM (SELECT t0.invoice_id AS a FROM warehouse.invoices AS t0) AS q "
+     "JOIN warehouse.vendors AS v ON TRUE LIMIT 5", "single derived table"),
+    ("SELECT q.a FROM (SELECT t0.invoice_id AS a FROM warehouse.invoices AS t0 "
+     "WHERE t0.vendor_id IN (SELECT 1)) AS q LIMIT 5", "subqueries"),
+    ("SELECT q.a FROM (SELECT t0.email AS a FROM app.users AS t0) AS q LIMIT 5", "not allowed"),
     ("DELETE FROM warehouse.invoices", "only SELECT"),
     ("UPDATE warehouse.invoices SET status = 'paid'", "only SELECT"),
     ("DROP TABLE warehouse.invoices", "SELECT"),

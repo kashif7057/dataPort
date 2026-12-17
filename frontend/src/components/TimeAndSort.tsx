@@ -15,7 +15,8 @@ const PRESETS: { id: TimePreset; label: string }[] = [
   { id: "custom", label: "Custom" },
 ];
 
-export function TimeAndSort({ spec, details, onTime, onSort, onRowCap, timeIssues }: {
+export function TimeAndSort({ spec, details, onTime, onSort, onRowCap, timeIssues, sortOptions }: {
+  sortOptions?: { ref: string; label: string }[];      // summaries: group keys, totals and rankings
   spec: QuerySpec;
   details: Record<string, DatasetDetail>;
   onTime: (t: TimeRange | null) => void;
@@ -83,7 +84,7 @@ export function TimeAndSort({ spec, details, onTime, onSort, onRowCap, timeIssue
             <select className="field" value={sort?.column ?? ""}
               onChange={(e) => onSort(e.target.value ? [{ column: e.target.value, direction: sort?.direction ?? "desc" }] : [])}>
               <option value="">Default order</option>
-              {sortable.map((c) => <option key={c.ref} value={c.ref}>{c.column.display_name}</option>)}
+              {(sortOptions ?? sortable.map((c) => ({ ref: c.ref, label: c.column.display_name }))).map((o) => <option key={o.ref} value={o.ref}>{o.label}</option>)}
             </select>
             <select className="field w-auto" disabled={!sort} value={sort?.direction ?? "desc"}
               onChange={(e) => sort && onSort([{ ...sort, direction: e.target.value as "asc" | "desc" }])}>
@@ -93,9 +94,10 @@ export function TimeAndSort({ spec, details, onTime, onSort, onRowCap, timeIssue
           </div>
         </div>
         <div>
-          <label className="label">Maximum rows</label>
+          <label className="label">{sortOptions ? "Maximum lines" : "Maximum rows"}</label>
           <select className="field" value={spec.row_cap} onChange={(e) => onRowCap(Number(e.target.value))}>
-            {[1_000, 10_000, 50_000, 100_000, 500_000].map((n) => <option key={n} value={n}>{n.toLocaleString("en-IN")}</option>)}
+            {[...new Set([5, 10, 25, 100, 1_000, 10_000, 50_000, 100_000, 500_000, spec.row_cap])].sort((a, b) => a - b)
+              .map((n) => <option key={n} value={n}>{n.toLocaleString("en-IN")}</option>)}
           </select>
         </div>
       </div>

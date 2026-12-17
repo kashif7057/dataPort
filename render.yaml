@@ -1,0 +1,32 @@
+services:
+  - type: web
+    name: dataport-api
+    runtime: python
+    rootDir: backend
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m app.render_entrypoint
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_URL_DIRECT
+        sync: false
+      - key: READER_DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: PII_HMAC_KEY
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: APP_BASE_URL
+        sync: false
+      - key: LLM_PROVIDER
+        value: groq
+      - key: GROQ_API_KEY
+        sync: false
+      - key: EXPORT_DIR
+        value: /tmp/dataport-exports

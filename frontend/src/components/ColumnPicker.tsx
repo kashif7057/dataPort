@@ -15,7 +15,9 @@ export function ColumnBadges({ c }: { c: Column }) {
   );
 }
 
-export function ColumnPicker({ spec, details, base, onToggle, onToggleJoin, onSetSelect, issues, onMissingColumn }: {
+export function ColumnPicker({ spec, details, base, onToggle, onToggleJoin, onSetSelect, issues, onMissingColumn, summary, onSummary }: {
+  summary?: boolean;                              // summarise (group & total) instead of listing rows
+  onSummary?: (on: boolean) => void;
   onMissingColumn?: (dataset: string) => void;   // open "request new data" for a column in this dataset
   spec: QuerySpec;
   details: Record<string, DatasetDetail>;
@@ -44,8 +46,16 @@ export function ColumnPicker({ spec, details, base, onToggle, onToggleJoin, onSe
 
   return (
     <section className="card p-5">
-      <SectionTitle right={<span className="text-xs text-muted">{spec.select.length} selected</span>}>
-        <span className="flex items-center gap-2"><Icon name="table" className="text-blue-light" /> Columns</span>
+      <SectionTitle right={onSummary ? (
+        <div className="flex rounded-lg border border-line p-0.5 text-xs" role="radiogroup" aria-label="Output">
+          {([[false, "List rows"], [true, "Summarise"]] as const).map(([v, label]) => (
+            <button key={label} role="radio" aria-checked={!!summary === v} onClick={() => onSummary(v)}
+              className={cx("rounded-md px-2.5 py-1 transition", !!summary === v ? "bg-blue text-on-primary" : "text-muted hover:text-fg")}>{label}</button>
+          ))}
+        </div>
+      ) : <span className="text-xs text-muted">{spec.select.length} selected</span>}>
+        <span className="flex items-center gap-2"><Icon name="table" className="text-blue-light" /> {summary ? "Data" : "Columns"}
+          {!summary && <span className="text-xs font-normal text-muted">· {spec.select.length} selected</span>}</span>
       </SectionTitle>
 
       {base.joins.length > 0 && (
@@ -64,6 +74,9 @@ export function ColumnPicker({ spec, details, base, onToggle, onToggleJoin, onSe
         </div>
       )}
 
+      {summary ? (
+        <p className="text-sm text-muted">Summary mode: choose what to group by and total below. Related data added here can be grouped on.</p>
+      ) : <>
       <div className="mb-3 flex gap-2">
         <div className="relative flex-1">
           <Icon name="search" className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-faint" />
@@ -109,6 +122,7 @@ export function ColumnPicker({ spec, details, base, onToggle, onToggleJoin, onSe
           </div>
         ))}
       </div>
+      </>}
       {issues.map((m) => <p key={m} className="mt-3 text-xs text-bad">{m}</p>)}
       {onMissingColumn && (
         <button onClick={() => onMissingColumn(spec.dataset)} className="mt-3 flex items-center gap-1.5 text-xs text-muted transition hover:text-fg">

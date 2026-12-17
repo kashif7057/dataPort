@@ -32,12 +32,21 @@ def _make_pool(url: str, name: str, max_size: int) -> ConnectionPool:
         url,
         min_size=1,
         max_size=max_size,
-        kwargs={"row_factory": dict_row, "autocommit": True, "prepare_threshold": None},
+        # connect_timeout: a connection attempt that hangs (Neon waking up, a flaky network) is abandoned
+        # and retried by the pool, instead of blocking its worker thread and timing out the whole startup
+        kwargs={"row_factory": dict_row, "autocommit": True, "prepare_threshold": None, "connect_timeout": 10},
         check=ConnectionPool.check_connection,
         name=name,
         open=True,
+        reconnect_timeout=120,
     )
-    pool.wait(timeout=30)
+    try:
+        pool.wait(timeout=60)
+    except Exception:
+        pool.close(timeout=2)
+        raise RuntimeError(f"Pool '{name}' could not open connections within 60 s. The database answered a test "
+                           "connection, so it is probably waking up or briefly unreachable: start the server "
+                           "again. If it keeps happening, check the Neon dashboard (compute status, usage).") from None
     return pool
 
 

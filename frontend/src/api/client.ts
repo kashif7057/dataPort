@@ -18,6 +18,7 @@ export class ApiError extends Error {
 
 let token: string | null = null;
 let onUnauthorized: () => void = () => {};
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, "");
 
 export function setToken(t: string | null) {
   token = t;
@@ -32,7 +33,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (token) headers.set("Authorization", `Bearer ${token}`);
   if (init.body && !(init.body instanceof URLSearchParams)) headers.set("Content-Type", "application/json");
 
-  const res = await fetch(path, { ...init, headers });
+  const res = await fetch(`${API_BASE_URL}${path}`, { ...init, headers });
   if (res.status === 401 && token) onUnauthorized();
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
@@ -63,7 +64,7 @@ const patch = <T>(path: string, body: unknown) => request<T>(path, { method: "PA
 async function saveFile(path: string, fallbackName: string) {
   const headers = new Headers();
   if (token) headers.set("Authorization", `Bearer ${token}`);
-  const res = await fetch(path, { headers });
+  const res = await fetch(`${API_BASE_URL}${path}`, { headers });
   if (!res.ok) {
     let msg = `${res.status}`;
     try { msg = (await res.json()).detail ?? msg; } catch { /* ignore */ }

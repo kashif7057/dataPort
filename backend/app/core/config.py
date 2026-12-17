@@ -35,6 +35,9 @@ class Settings:
     reader_database_url: str = ""           # dataport_reader role: runs previews and extracts
     pii_hmac_key: str = ""                  # secret for HMAC masking of PII
     approval_row_threshold: int = 50_000    # more rows than this -> needs an approver
+    approval_scan_threshold: int = 250_000  # summaries: more rows READ than this -> needs an approver
+    chat_rate_limit: int = 30               # assistant messages per user ...
+    chat_rate_window_s: int = 600           # ... per this many seconds (protects the LLM bill)
     preview_rows: int = 20
     preview_timeout_ms: int = 8_000
     checkpoint_database_url: str = ""        # LangGraph checkpoints (direct, non-pooled connection)
@@ -60,6 +63,9 @@ def get_settings() -> Settings:
         reader_database_url=_require("READER_DATABASE_URL"),
         pii_hmac_key=pii_key,
         approval_row_threshold=int(os.getenv("APPROVAL_ROW_THRESHOLD", "50000")),
+        approval_scan_threshold=int(os.getenv("APPROVAL_SCAN_THRESHOLD", "250000")),
+        chat_rate_limit=int(os.getenv("CHAT_RATE_LIMIT", "30")),
+        chat_rate_window_s=int(os.getenv("CHAT_RATE_WINDOW_SECONDS", "600")),
         checkpoint_database_url=os.getenv("DATABASE_URL_DIRECT") or _require("DATABASE_URL"),
         smtp_host=os.getenv("SMTP_HOST", "localhost"),
         smtp_port=int(os.getenv("SMTP_PORT", "1025")),

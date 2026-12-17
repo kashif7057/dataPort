@@ -80,9 +80,10 @@ def _begin_reader_tx(reader: Connection, settings: Settings) -> None:
 
 @dataclass
 class RowEstimate:
-    count: int | None           # None = timed out
+    count: int | None           # rows the extract returns (summaries: result lines); None = timed out
     exceeds_cap: bool           # more rows match than the row cap allows
     timed_out: bool
+    scanned: int | None = None  # summaries only: source rows read to compute the totals
 
 
 def count_rows(reader: Connection, compiled: CompiledQuery, settings: Settings) -> RowEstimate:
@@ -93,9 +94,16 @@ def count_rows(reader: Connection, compiled: CompiledQuery, settings: Settings) 
         with reader.transaction():
             _begin_reader_tx(reader, settings)
             n = reader.execute(sql, compiled.params).fetchone()["n"]
+        scanned = None
+        if compiled.is_summary and compiled.scan_count_sql:
+            # approval for a summary is about how much data it READS, not the handful of lines it returns
+            with reader.transaction():
+                _begin_reader_tx(reader, settings)
+                scanned = reader.execute(compiled.scan_count_sql, compiled.params).fetchone()["n"]
     except errors.QueryCanceled:
         return RowEstimate(count=None, exceeds_cap=False, timed_out=True)
-    return RowEstimate(count=min(n, compiled.row_cap), exceeds_cap=n > compiled.row_cap, timed_out=False)
+    return RowEstimate(count=min(n, compiled.row_cap), exceeds_cap=n > compiled.row_cap, timed_out=False,
+                       scanned=scanned)
 
 
 def _json_value(v: Any) -> Any:
@@ -122,6 +130,9 @@ def approval_reasons(compiled: CompiledQuery, estimate: RowEstimate | None, sett
     if estimate is not None:
         if estimate.timed_out:
             reasons.append("Row count could not be computed quickly (large or slow query)")
+        elif compiled.is_summary:
+            if estimate.scanned is not None and estimate.scanned > settings.approval_scan_threshold:
+                reasons.append(f"Summarises more than {settings.approval_scan_threshold:,} rows ({estimate.scanned:,})")
         elif estimate.count is not None and estimate.count > settings.approval_row_threshold:
             reasons.append(f"More than {settings.approval_row_threshold:,} rows ({estimate.count:,})")
     return reasons

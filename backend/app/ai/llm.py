@@ -39,10 +39,13 @@ PRICES = {
 }
 
 _RETRY_STATUS = {408, 409, 429, 500, 502, 503, 504, 529}
+MAX_RATE_LIMIT_WAIT_S = 65      # per-minute limits: wait them out; anything longer is a daily quota
 
 
 class LLMError(Exception):
-    pass
+    def __init__(self, message: str, rate_limited: bool = False):
+        super().__init__(message)
+        self.rate_limited = rate_limited     # provider quota (e.g. Groq tokens per day): retrying now won't help
 
 
 @dataclass(frozen=True)
@@ -121,12 +124,16 @@ class LLMClient:
                     raise LLMError(f"{self.provider} HTTP {e.code}: {detail}") from None
                 retry_after = e.headers.get("Retry-After") if e.headers else None
                 wait = float(retry_after) if retry_after and retry_after.replace(".", "").isdigit() else delay
+                if e.code == 429 and wait > MAX_RATE_LIMIT_WAIT_S:
+                    # a per-day quota: waiting won't help this request; say so clearly
+                    raise LLMError(f"{self.provider} daily limit reached; try again in {wait / 60:.0f} min "
+                                   f"(HTTP 429: {detail[:160]})", rate_limited=True) from None
             except (urllib.error.URLError, TimeoutError) as e:
                 if attempt == self.max_retries:
                     raise LLMError(f"{self.provider} unreachable: {e}") from None
                 wait = delay
             log.warning("LLM call failed (attempt %d), retrying in %.1fs", attempt + 1, wait)
-            time.sleep(min(wait, 20))
+            time.sleep(min(wait, MAX_RATE_LIMIT_WAIT_S) + 0.5)     # honour Retry-After (per-minute limits)
             delay *= 2
         raise LLMError("unreachable")
 

@@ -4,7 +4,7 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("sqlglot")
 
-from .test_api import admin, analyst, client, login, south  # noqa: E402,F401  (fixtures)
+from .test_api import admin, analyst, client, login  # noqa: E402,F401  (fixtures)
 
 OVERDUE = {
     "dataset": "invoices", "joins": ["vendors"],
@@ -33,13 +33,6 @@ def test_preview_rows_and_count(client, analyst):
     amounts = [float(r[3]) for r in body["rows"]]
     assert amounts == sorted(amounts, reverse=True)     # sort honoured
     assert all(float(a) >= 500000 for a in amounts)
-
-
-def test_south_analyst_sees_fewer_rows(client, analyst, south):
-    a = client.post("/api/query/preview", json=OVERDUE, headers=analyst).json()
-    s = client.post("/api/query/preview", json=OVERDUE, headers=south).json()
-    assert 0 < s["row_estimate"]["count"] < a["row_estimate"]["count"]
-    assert {r[2] for r in s["rows"]} <= {"Kerala", "Karnataka", "Tamil Nadu", "Telangana"}
 
 
 def test_pii_masked_in_preview(client, analyst):

@@ -79,7 +79,7 @@ def _compile_view(conn: Connection, user: CurrentUser, spec: QuerySpec) -> dict[
             "columns": [vars(o) for o in c.columns], "datasets": c.datasets, "summary": c.summary,
             "warnings": c.warnings, "row_cap": c.row_cap,
             "time_window": [d.isoformat() for d in c.time_window] if c.time_window else None,
-            "approval_reasons": c.approval_reasons}
+            "approval_reasons": c.approval_reasons, "is_summary": c.is_summary}
 
 
 def _graph(conn: Connection, user: CurrentUser, thread_id: str):

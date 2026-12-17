@@ -8,7 +8,7 @@ import pytest
 
 pytest.importorskip("fastapi")
 
-from .test_api import admin, analyst, client, login, south  # noqa: E402,F401
+from .test_api import admin, analyst, client, login  # noqa: E402,F401
 
 SMALL = {"spec": {"dataset": "invoices", "select": ["invoice_number", "vendors.contact_phone", "total_amount", "status"],
                   "joins": ["vendors"],
@@ -71,10 +71,10 @@ def test_reject_needs_a_note(client, analyst, approver):
     assert rj["status"] == "rejected" and rj["rejection_note"] == "Add a date range"
 
 
-def test_requests_are_private(client, analyst, south):
+def test_requests_are_private(client, analyst, admin):
     r = submit(client, analyst, SMALL)
-    assert client.get(f"/api/requests/{r['request_id']}", headers=south).status_code == 404
-    assert client.post(f"/api/requests/{r['request_id']}/cancel", headers=south).status_code == 404
+    assert client.get(f"/api/requests/{r['request_id']}", headers=admin).status_code == 404
+    assert client.post(f"/api/requests/{r['request_id']}/cancel", headers=admin).status_code == 404
 
 
 def test_worker_produces_downloadable_masked_csv(client, analyst, approver):

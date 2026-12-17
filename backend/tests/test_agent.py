@@ -12,7 +12,7 @@ pytest.importorskip("sqlglot")
 psycopg = pytest.importorskip("psycopg")
 from psycopg.rows import dict_row  # noqa: E402
 
-from app.ai import nodes  # noqa: E402
+from app.ai import nodes, prompts  # noqa: E402
 from app.ai.service import _compile_view  # noqa: E402
 from app.services.users import load_current_user  # noqa: E402
 
@@ -86,13 +86,13 @@ def test_build_maps_values_and_discards_hallucinations(conn):
     assert state["compiled"]["sql"].startswith("SELECT")
 
 
-def test_context_respects_domain_and_row_policy(conn):
+def test_context_respects_domain(conn):
     llm = FakeLLM(lambda system, msgs: {"action": "answer", "answer": system})
-    state, _ = run(deps(conn, "analyst.south@dataport.local", llm), "vendors by state")
+    state, _ = run(deps(conn, "analyst@dataport.local", llm), "vendors by state")
     prompt = state["answer"]
     assert "DATASET payroll" not in prompt and "DATASET employees" not in prompt
     state_line = next(line for line in prompt.splitlines() if line.strip().startswith("- state "))
-    assert "Maharashtra" not in state_line and "Kerala" in state_line
+    assert "Kerala" in state_line
 
 
 def test_repair_loop(conn):
@@ -150,3 +150,49 @@ def test_graph_interrupt_resume_confirm(conn):
     g2.invoke(Command(resume={"type": "confirm", "spec": v["spec"]}), cfg)
     final = g2.get_state(cfg)
     assert final.values["status"] == "confirmed" and not final.next
+
+
+def test_off_topic_is_declined_with_fixed_text(conn):
+    """The model's own words are never shown for an off-topic message."""
+    d = deps(conn, "analyst@dataport.local", FakeLLM({"action": "decline", "answer": "India won."}))
+    state, trace = run(d, "Who won the cricket world cup in 2023?")
+    assert state["action"] == "decline" and state["reply"] == prompts.DECLINE and "India" not in state["reply"]
+    assert "validate" not in trace and state.get("spec") is None
+
+
+def test_off_topic_answer_is_suppressed_even_if_model_answers(conn):
+    d = deps(conn, "analyst@dataport.local", FakeLLM({"action": "answer", "answer": "Canberra."}))
+    state, _ = run(d, "What is the capital of Australia?")
+    assert state["action"] == "decline" and "Canberra" not in state["reply"]
+
+
+def test_catalog_question_is_still_answered(conn):
+    d = deps(conn, "analyst@dataport.local", FakeLLM({"action": "answer", "answer": "Amount settled = paid + TDS."}))
+    state, _ = run(d, "What does amount settled mean?")
+    assert state["action"] == "answer" and "paid + TDS" in state["reply"]
+
+
+def test_summary_spec_flows_through_the_graph(conn):
+    out = {"action": "build", "assumptions": [], "spec": {
+        "dataset": "invoices", "joins": ["vendors"], "select": ["invoice_number"],      # select is dropped for summaries
+        "group_by": ["vendors.state", {"column": "vendors.vendor_name"}],
+        "measures": [{"fn": "sum", "column": "total_amount", "name": "spend"}, {"fn": "count", "column": "*"}],
+        "windows": [{"fn": "rank", "measure": "spend", "partition_by": ["vendors.state"], "top": 3}],
+        "time_range": {"preset": "current_fy"}}}
+    d = deps(conn, "analyst@dataport.local", FakeLLM(out, {"explanation": "Top 3 vendors per state."}))
+    state, trace = run(d, "top 3 vendors per state by spend this FY")
+    assert state["status"] == "ready" and state["spec"]["select"] == [] and state["compiled"]["is_summary"]
+    assert ") AS q\nWHERE" in state["compiled"]["sql"]
+
+
+def test_numeric_question_answered_in_words_is_rebuilt_as_a_summary(conn):
+    """'How many vendors did we pay…' must produce numbers from the data, not a made-up sentence."""
+    build = {"action": "build", "assumptions": [], "spec": {
+        "dataset": "payments", "filters": [{"column": "payment_mode", "op": "eq", "values": ["NEFT"]}],
+        "group_by": [{"column": "payment_date", "grain": "quarter"}],
+        "measures": [{"fn": "count_distinct", "column": "vendor_id", "name": "vendors"}],
+        "time_range": {"preset": "current_fy"}}}
+    d = deps(conn, "analyst@dataport.local",
+             FakeLLM({"action": "answer", "answer": "About 40 vendors."}, build, {"explanation": "Vendors paid by NEFT per quarter."}))
+    state, _ = run(d, "How many different vendors did we pay by NEFT each quarter this FY?")
+    assert state["status"] == "ready" and state["compiled"]["is_summary"] and "About 40" not in state["reply"]

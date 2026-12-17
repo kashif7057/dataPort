@@ -6,7 +6,6 @@ import { Badge, Button, Icon, Logo, Spinner, ThemeToggle } from "./ui";
 
 const DEMO_USERS = [
   { email: "analyst@dataport.local", label: "Analyst", hint: "Finance" },
-  { email: "analyst.south@dataport.local", label: "South analyst", hint: "Row-level policy" },
   { email: "approver@dataport.local", label: "Approver", hint: "Finance + Payroll" },
   { email: "admin@dataport.local", label: "Admin", hint: "Catalog & data requests" },
 ];
@@ -32,13 +31,13 @@ const SCENES = [
     result: "3,912 rows · delivered by email",
   },
   {
-    ask: "Last month's payroll for the South region",
+    ask: "Last month's payroll for the Finance department",
     dataset: "Payroll Register",
-    chips: ["Oct 2026", "region = South", "names masked", "restricted"],
+    chips: ["Oct 2026", "department = Finance", "names masked", "restricted"],
     sql: ["SELECT p.pay_month, 'pii_' || substr(hmac(e.full_name), 1, 16),", "       p.gross_pay, p.net_pay",
       "FROM warehouse.payroll p", "LEFT JOIN warehouse.employees e ON e.employee_id = p.employee_id",
       "LEFT JOIN warehouse.cost_centres c ON c.cost_centre_id = e.cost_centre_id",
-      "WHERE p.pay_month = $1 AND c.region = $2 ORDER BY p.payroll_id"],
+      "WHERE p.pay_month = $1 AND c.department = $2 ORDER BY p.payroll_id"],
     result: "Sent to an approver · restricted data",
   },
 ];
@@ -189,7 +188,7 @@ export function LoginPage() {
               <div className="mt-5 grid grid-cols-2 gap-2">
                 {DEMO_USERS.map((u) => (
                   <button key={u.email} type="button" onClick={() => setEmail(u.email)}
-                    className={cx("rounded-lg border px-3 py-2 text-left transition",
+                    className={cx("rounded-lg border px-3 py-2 text-left transition last:col-span-2",
                       email === u.email ? "border-blue bg-blue/10" : "border-line hover:border-line-strong hover:bg-raised")}>
                     <div className="text-sm font-medium">{u.label}</div>
                     <div className="text-xs text-muted">{u.hint}</div>

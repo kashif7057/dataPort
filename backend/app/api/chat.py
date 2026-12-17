@@ -61,8 +61,25 @@ def get_thread(thread_id: str, user: User, conn: DB):
         raise HTTPException(404, "Conversation not found") from None
 
 
+def check_rate_limit(conn, user, settings) -> None:
+    """Per-user cap on assistant messages, counted from app.llm_usage (one 'understand' call per
+    message), so it holds across API processes and restarts. The editor has no limit."""
+    n = conn.execute(
+        """SELECT count(*) AS n FROM app.llm_usage u JOIN app.chat_thread t ON t.thread_id = u.thread_id
+            WHERE t.user_id = %s AND u.node = 'understand'
+              AND u.created_at > now() - make_interval(secs => %s)""",
+        (user.user_id, settings.chat_rate_window_s)).fetchone()["n"]
+    if n >= settings.chat_rate_limit:
+        audit.record(conn, "chat.rate_limited", actor_id=user.user_id, actor_email=user.email, details={"count": n})
+        minutes = max(1, settings.chat_rate_window_s // 60)
+        raise HTTPException(429, f"You've sent {settings.chat_rate_limit} messages to the assistant in the last {minutes} "
+                                 "minutes. Please wait a few minutes, or keep going in the editor, which has no limit.",
+                            headers={"Retry-After": "120"})
+
+
 @router.post("/threads/{thread_id}/messages", response_model=TurnOut, summary="Send a message")
-def send_message(thread_id: str, body: MessageIn, user: User, conn: DB):
+def send_message(thread_id: str, body: MessageIn, user: User, conn: DB, settings: AppSettings):
+    check_rate_limit(conn, user, settings)
     try:
         result = chat.run_turn(conn, user, thread_id, body.text, body.spec)
     except chat.ThreadNotFound:
@@ -78,6 +95,25 @@ def send_message(thread_id: str, body: MessageIn, user: User, conn: DB):
     return _out(result)
 
 
+def request_title(messages: list[dict]) -> str | None:
+    """Name a request after the question that produced IT, not after the conversation's first message:
+    the latest real question (4+ words) since the previous confirmation; short refinements such as
+    "only Kerala" are appended to it."""
+    msgs = list(messages)
+    while msgs and msgs[-1].get("role") == "assistant":           # the reply to this confirmation
+        msgs.pop()
+    since = 0
+    for i, m in enumerate(msgs):
+        if m.get("role") == "assistant" and str(m.get("content", "")).startswith("Confirmed."):
+            since = i + 1
+    asks = [str(m["content"]).strip() for m in msgs[since:] if m.get("role") == "user" and str(m.get("content", "")).strip()]
+    if not asks:
+        return None
+    main = max((k for k, a in enumerate(asks) if len(a.split()) >= 4), default=len(asks) - 1)
+    title = asks[main] + "".join(f" · {a}" for a in asks[main + 1:])
+    return title[:300]
+
+
 @router.post("/threads/{thread_id}/confirm", response_model=TurnOut,
              summary="Confirm (HITL gate) and submit the extract request")
 def confirm(thread_id: str, body: ConfirmIn, user: User, conn: DB, reader: Reader, settings: AppSettings):
@@ -91,7 +127,7 @@ def confirm(thread_id: str, body: ConfirmIn, user: User, conn: DB, reader: Reade
         raise HTTPException(422, f"The edited request is not valid: {e}") from None
     audit.record(conn, "chat.confirmed", actor_id=user.user_id, actor_email=user.email,
                  details={"thread_id": thread_id, "spec_hash": (result.compiled or {}).get("spec_hash")})
-    first_question = next((m["content"] for m in result.messages if m.get("role") == "user"), None)
+    first_question = request_title(result.messages)
     try:
         req = rsvc.submit(conn, reader, user, settings, QuerySpec(**result.spec), nl_query=first_question,
                           thread_id=thread_id)

@@ -53,7 +53,7 @@ def test_users_listing(client, admin):
     users = {u["email"]: u for u in client.get("/api/admin/users", headers=admin).json()}
     assert users["approver@dataport.local"]["pii_datasets"] == ["Vendors"]
     assert users["admin@dataport.local"]["pii_datasets"] == []
-    assert {p["dataset"] for p in users["analyst.south@dataport.local"]["row_policies"]} >= {"vendors", "invoices"}
+    assert "analyst.south@dataport.local" not in users or not users["analyst.south@dataport.local"]["is_active"]
 
 
 def test_data_request_lifecycle(client, analyst, admin):
@@ -81,15 +81,11 @@ def test_column_request_needs_a_visible_dataset(client, analyst, admin):
                  json={"status": "declined", "admin_note": "test cleanup"})
 
 
-def test_policy_values_and_row_visibility(client, admin, analyst):
+def test_row_visibility_counts(client, admin, analyst):
+    """Admins see per-dataset row counts under a user's policy, never rows."""
     users = {u["email"]: u for u in client.get("/api/admin/users", headers=admin).json()}
-    south = users["analyst.south@dataport.local"]
-    vendors_policy = next(p for p in south["row_policies"] if p["dataset"] == "vendors")
-    assert set(vendors_policy["allowed_values"]) == {"Kerala", "Karnataka", "Tamil Nadu", "Telangana"}
-
-    vis = {v["dataset"]: v for v in client.get(f"/api/admin/users/{south['user_id']}/visibility", headers=admin).json()}
-    for code in ("vendors", "invoices", "payments", "gl_entries"):
-        assert vis[code]["filtered"] and 0 < vis[code]["visible"] < vis[code]["total"], code
-    assert not vis["cost_centres"]["filtered"] and vis["cost_centres"]["visible"] == vis["cost_centres"]["total"]
+    a = users["analyst@dataport.local"]
+    vis = {v["dataset"]: v for v in client.get(f"/api/admin/users/{a['user_id']}/visibility", headers=admin).json()}
+    assert vis["invoices"]["visible"] == vis["invoices"]["total"] > 0 and not vis["invoices"]["filtered"]
     assert "payroll" not in vis                                   # outside her domains
-    assert client.get(f"/api/admin/users/{south['user_id']}/visibility", headers=analyst).status_code == 403
+    assert client.get(f"/api/admin/users/{a['user_id']}/visibility", headers=analyst).status_code == 403

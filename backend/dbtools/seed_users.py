@@ -7,7 +7,6 @@ Password for all demo users comes from DEMO_USER_PASSWORD in .env.
 | email                         | role     | domains           | extra                                   |
 |-------------------------------|----------|-------------------|-----------------------------------------|
 | analyst@dataport.local        | analyst  | finance           |                                         |
-| analyst.south@dataport.local  | analyst  | finance           | row-level policy: South region only     |
 | approver@dataport.local       | approver | finance, payroll  | owns both domains: approves analysts'   |
 |                               |          |                   | requests, self-approves own; vendor PII |
 | admin@dataport.local          | admin    | all (metadata)    | platform admin: catalog, users, data    |
@@ -24,27 +23,16 @@ from .config import connect
 USERS = [
     # email, full name, role, domains
     ("analyst@dataport.local", "Asha Nair", "analyst", ["finance"]),
-    ("analyst.south@dataport.local", "Rahul Menon", "analyst", ["finance"]),
     ("approver@dataport.local", "Meera Pillai", "approver", ["finance", "payroll"]),
     ("admin@dataport.local", "Arjun Iyer", "admin", ["finance", "payroll"]),
 ]
 
-SOUTH_STATES = ["Kerala", "Karnataka", "Tamil Nadu", "Telangana"]
-
 # user email -> dataset -> column -> SQL returning the allowed values
-ROW_POLICIES = {
-    "analyst.south@dataport.local": {
-        ("vendors", "state"): ("Vendors registered in southern states", None, SOUTH_STATES),
-        ("invoices", "cost_centre_id"): ("Invoices booked to South cost centres",
-                                         "SELECT cost_centre_id::text FROM warehouse.cost_centres WHERE region = 'South'", None),
-        # found with Admin → Users → "Rows visible": payments had no policy, so the South analyst saw all of them
-        ("payments", "vendor_id"): ("Payments to vendors in southern states",
-                                    "SELECT vendor_id::text FROM warehouse.vendors WHERE state IN "
-                                    "('Kerala', 'Karnataka', 'Tamil Nadu', 'Telangana')", None),
-        ("gl_entries", "cost_centre_id"): ("GL lines of South cost centres",
-                                           "SELECT cost_centre_id::text FROM warehouse.cost_centres WHERE region = 'South'", None),
-    },
-}
+# user email -> (dataset, column) -> (description, SQL returning the allowed values, or None, literal values)
+# The row-level policy engine is fully supported (compiler, autocomplete, admin access check); no demo
+# user uses it right now. Example:
+#   "someone@dataport.local": {("vendors", "state"): ("Vendors in southern states", None, ["Kerala", "Karnataka"])},
+ROW_POLICIES: dict[str, dict[tuple[str, str], tuple[str, str | None, list[str] | None]]] = {}
 
 PII_GRANTS = {
     "approver@dataport.local": ["vendors"],
@@ -58,6 +46,14 @@ def main() -> None:
     pw_hash = PasswordHasher().hash(password)
 
     with connect() as conn, conn.transaction():
+        # demo users no longer in USERS (e.g. the removed South analyst) are deactivated, not deleted:
+        # their requests and audit entries keep pointing at them
+        gone = conn.execute(
+            """UPDATE app.users SET is_active = FALSE WHERE email LIKE '%%@dataport.local' AND email <> ALL(%s)
+               AND is_active RETURNING user_id, email""", ([u[0] for u in USERS],)).fetchall()
+        for uid, email in gone:
+            conn.execute("DELETE FROM app.row_level_policy WHERE user_id = %s", (uid,))
+            print(f"  deactivated {email}")
         ids = {}
         for email, name, role, domains in USERS:
             ids[email] = conn.execute(

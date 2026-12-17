@@ -45,12 +45,14 @@ class CompileResponse(BaseModel):
     row_cap: int
     time_window: tuple[date, date] | None
     approval_reasons: list[str]
+    is_summary: bool = False
 
 
 class RowEstimateOut(BaseModel):
     count: int | None
     exceeds_cap: bool
     timed_out: bool
+    scanned: int | None = None      # summaries: source rows read
 
 
 class PreviewResponse(CompileResponse):
@@ -80,7 +82,7 @@ def _compile_fields(p: svc.Prepared, reasons: list[str]) -> dict:
     return dict(sql=p.display_sql, spec_hash=p.spec_hash, sql_hash=p.sql_hash,
                 columns=[OutputColumnOut(**vars(o)) for o in c.columns], datasets=c.datasets,
                 summary=c.summary, warnings=c.warnings, row_cap=c.row_cap, time_window=c.time_window,
-                approval_reasons=reasons)
+                approval_reasons=reasons, is_summary=c.is_summary)
 
 
 @router.post("/compile", response_model=CompileResponse, summary="Spec -> SQL (no data read)")

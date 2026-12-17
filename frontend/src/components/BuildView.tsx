@@ -5,7 +5,7 @@ import { useDebounced } from "../hooks/useDebounced";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { cx } from "../lib/cx";
 import { fmtCount, relativeTime } from "../lib/format";
-import { dropDatasetRefs, emptySpec, sendableSpec } from "../lib/spec";
+import { dropDatasetRefs, emptySpec, isSummary, measureRef, resolve, sendableSpec } from "../lib/spec";
 import { load, save } from "../lib/storage";
 import { ChatPanel } from "./ChatPanel";
 import { ColumnPicker } from "./ColumnPicker";
@@ -13,6 +13,7 @@ import { NewDataRequestModal } from "./DataRequests";
 import { DatasetList, SENSITIVITY_TONE } from "./DatasetList";
 import { FilterEditor } from "./FilterEditor";
 import { ReviewPanel } from "./ReviewPanel";
+import { SummaryEditor } from "./SummaryEditor";
 import { TimeAndSort } from "./TimeAndSort";
 import { Badge, Icon, IconButton } from "./ui";
 
@@ -133,7 +134,7 @@ export function BuildView({ user, active, onSubmitted }: {
     setPreview(null);
     const s: QuerySpec | null = JSON.parse(key);
     if (!s) return;
-    if (s.select.length === 0) {
+    if (s.select.length === 0 && !isSummary(s)) {
       setCompiled(null);
       setIssues([{ field: "select", message: "Pick at least one column." }]);
       return;
@@ -220,17 +221,44 @@ export function BuildView({ user, active, onSubmitted }: {
   }
 
   // route API issues to the section they belong to
+  const summaryMode = !!spec && isSummary(spec);
   const filterIssues: Record<number, string[]> = {};
   const columnIssues: string[] = [];
+  const summaryIssues: string[] = [];
   const timeIssues: string[] = [];
   for (const i of issues) {
     const m = i.field.match(/^filters\[?\.?(\d+)/);
     if (m) (filterIssues[+m[1]] ??= []).push(i.message);
     else if (i.field.startsWith("select") || i.field.startsWith("joins")) columnIssues.push(i.message);
     else if (i.field.startsWith("time_range")) timeIssues.push(i.message);
+    else if ((/^(group_by|measures|measure_filters|windows)/.test(i.field) || (summaryMode && i.field.startsWith("sort"))) || (summaryMode && i.field === "spec")) summaryIssues.push(i.message);
   }
 
   const base = spec ? details[spec.dataset] : null;
+  const lastSelect = useRef<string[]>([]);
+
+  /** Rows <-> summary. Going to a summary starts from something useful: the main amount by month. */
+  function setSummaryMode(on: boolean) {
+    if (!spec || !base || on === summaryMode) return;
+    if (on) {
+      lastSelect.current = spec.select;
+      const measuresCols = base.columns.filter((c) => c.is_measure && !c.is_pii);
+      const amount = ["total_amount", "net_amount", "net_pay", "debit"].map((n) => measuresCols.find((c) => c.name === n)).find(Boolean)
+        ?? measuresCols[0];
+      const date = base.default_date_column;
+      setSpec({ ...spec, select: [], unmask: [], sort: [], windows: [], measure_filters: [],
+        measures: amount ? [{ fn: "sum", column: amount.name }, { fn: "count" }] : [{ fn: "count" }],
+        group_by: date ? [{ column: date, grain: "month" }] : [] });
+    } else {
+      setSpec({ ...spec, select: lastSelect.current.length ? lastSelect.current : defaultSelect(base), sort: [],
+        group_by: [], measures: [], windows: [], measure_filters: [] });
+    }
+  }
+  const sortOptions = summaryMode && spec ? [
+    ...(spec.group_by ?? []).map((k) => ({ ref: k.column, label: resolve(k.column, spec, details)?.column.display_name ?? k.column })),
+    ...(spec.measures ?? []).map((m) => ({ ref: measureRef(m), label: m.fn === "count" ? "Rows" : `${m.fn} of ${resolve(m.column ?? "", spec, details)?.column.display_name ?? m.column}` })),
+    ...(spec.windows ?? []).map((w) => ({ ref: w.name || `${w.fn}_${w.measure}`, label: `${w.fn.replace(/_/g, " ")} (${w.measure})` })),
+  ] : undefined;
   const chatFull = desktop && layout.chat === "full";
   const showSidebar = desktop ? !layout.focus && !chatFull : tab === "datasets";
   const showEditor = desktop ? !chatFull : tab === "request";
@@ -338,7 +366,13 @@ export function BuildView({ user, active, onSubmitted }: {
                 onToggle={(ref) => setSpec({ ...spec, select: spec.select.includes(ref) ? spec.select.filter((x) => x !== ref) : [...spec.select, ref] })}
                 onSetSelect={(refs) => setSpec({ ...spec, select: refs })}
                 onToggleJoin={toggleJoin}
-                onMissingColumn={(ds) => setAskingData({ kind: "column", dataset: ds })} />
+                onMissingColumn={(ds) => setAskingData({ kind: "column", dataset: ds })}
+                summary={summaryMode} onSummary={setSummaryMode} />
+
+              {summaryMode && (
+                <SummaryEditor spec={spec} details={details} issues={summaryIssues}
+                  onChange={(patch) => setSpec({ ...spec, ...patch })} />
+              )}
 
               <FilterEditor spec={spec} details={details} issues={filterIssues}
                 onChange={(filters) => setSpec({ ...spec, filters })} />
@@ -346,11 +380,11 @@ export function BuildView({ user, active, onSubmitted }: {
               <TimeAndSort spec={spec} details={details} timeIssues={timeIssues}
                 onTime={(time_range) => setSpec({ ...spec, time_range })}
                 onSort={(sort) => setSpec({ ...spec, sort })}
-                onRowCap={(row_cap) => setSpec({ ...spec, row_cap })} />
+                onRowCap={(row_cap) => setSpec({ ...spec, row_cap })} sortOptions={sortOptions} />
 
               <ReviewPanel compiled={compiled} compiling={compiling} preview={preview} previewing={previewing}
                 issues={issues} details={details} onPreview={runPreview}
-                canPreview={!!sendable && sendable.select.length > 0 && issues.length === 0}
+                canPreview={!!sendable && (sendable.select.length > 0 || isSummary(sendable)) && issues.length === 0}
                 onSubmit={submitRequest} submitting={submitting}
                 base={spec.dataset} unmask={spec.unmask ?? []} isOwner={user.role === "approver"}
                 onToggleUnmask={(ref) => {

@@ -6,6 +6,17 @@ import { Badge, Button, Icon, IconButton, Spinner } from "./ui";
 
 export type ChatMode = "panel" | "full" | "mobile";
 
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+
+/** "6 columns" for a row extract; "grouped by state, vendor · 1 total · 1 ranking" for a summary. */
+function specShape(s: QuerySpec): string {
+  if (!(s.measures?.length || s.group_by?.length)) return plural(s.select.length, "column");
+  const keys = (s.group_by ?? []).map((g) => g.column.split(".").pop()!.replace(/_/g, " ") + (g.grain ? ` (${g.grain})` : ""));
+  const parts = [keys.length ? `grouped by ${keys.join(", ")}` : "grand totals", plural(s.measures?.length ?? 0, "total")];
+  if (s.windows?.length) parts.push(plural(s.windows.length, "ranking/trend"));
+  return parts.join(" · ");
+}
+
 const EXAMPLES = [
   "Overdue invoices above 5 lakh this financial year, with vendor names",
   "All NEFT payments to MSME vendors last quarter",
@@ -174,9 +185,9 @@ export function ChatPanel({ userId, getSpec, onSpec, onSubmitted, mode = "panel"
 
         {status === "ready" && !busy && lastSpec && mode !== "panel" && onOpenEditor && (
           <div className="rise rounded-2xl rounded-bl-md border border-blue/40 bg-blue/10 px-3.5 py-3 text-sm">
-            <p className="flex items-center gap-2 font-medium text-blue-light"><Icon name="table" className="size-3.5" /> Request ready in the editor</p>
+            <p className="flex items-center gap-2 font-medium text-blue-light"><Icon name="table" className="size-3.5" /> {lastSpec.measures?.length ? "Summary" : "Request"} ready in the editor</p>
             <p className="mt-1 text-fg/80">
-              {lastSpec.dataset}{lastSpec.joins.length ? ` + ${lastSpec.joins.join(", ")}` : ""} · {lastSpec.select.length} columns · {lastSpec.filters.length} filter{lastSpec.filters.length === 1 ? "" : "s"}
+              {lastSpec.dataset}{lastSpec.joins.length ? ` + ${lastSpec.joins.join(", ")}` : ""} · {specShape(lastSpec)} · {plural(lastSpec.filters.length, "filter")}
             </p>
             <button className="mt-2 text-xs font-medium text-blue-light hover:underline" onClick={onOpenEditor}>
               Open in editor to review the SQL and sample rows →

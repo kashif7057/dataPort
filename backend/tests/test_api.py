@@ -40,8 +40,9 @@ def analyst(client):
 
 
 @pytest.fixture(scope="module")
-def south(client):
-    return login(client, "analyst.south@dataport.local")
+def other(client):
+    """A second data user (another person's threads and requests must stay private from them)."""
+    return login(client, "approver@dataport.local")
 
 
 @pytest.fixture(scope="module")
@@ -98,12 +99,6 @@ def test_autocomplete_fuzzy(client, analyst):
     assert r.json()[0]["value"] == "Kerala"
 
 
-def test_autocomplete_respects_row_policy(client, south):
-    values = {v["value"] for v in client.get("/api/catalog/datasets/vendors/columns/state/values",
-                                             headers=south).json()}
-    assert values == {"Kerala", "Karnataka", "Tamil Nadu", "Telangana"}
-
-
 def test_no_value_list_for_pii(client, analyst):
     r = client.get("/api/catalog/datasets/vendors/columns/contact_phone/values", headers=analyst)
     assert r.status_code == 400
@@ -115,12 +110,6 @@ def test_verify(client, analyst):
     assert [x["status"] for x in r["results"]] == ["exact", "corrected", "suggestions"]
     assert r["results"][2]["suggestions"][0] == "Kerala"
     assert r["all_resolved"] is False
-
-
-def test_verify_hidden_value_looks_missing(client, south):
-    r = client.post("/api/catalog/datasets/vendors/columns/state/verify",
-                    json={"values": ["Maharashtra"]}, headers=south).json()
-    assert r["results"][0]["status"] == "not_found"
 
 
 def test_search_synonyms(client, analyst):

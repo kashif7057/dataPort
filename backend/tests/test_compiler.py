@@ -233,3 +233,12 @@ def test_spec_hash_stable():
     a = QuerySpec(dataset="invoices", select=["invoice_id"], filters=[{"column": "status", "op": "eq", "values": ["paid"]}])
     b = QuerySpec(**a.model_dump())
     assert a.spec_hash() == b.spec_hash() and len(a.spec_hash()) == 64
+
+
+def test_open_ended_custom_dates_are_rejected_not_crashing(snapshot, analyst):
+    """An LLM once sent end=9999-12-31 for 'more than 1 crore'; end + 1 day overflowed (OverflowError)."""
+    with pytest.raises(SpecError) as e:
+        compile_spec(QuerySpec(dataset="payments", select=["net_amount"],
+                               time_range={"preset": "custom", "start": "2026-04-01", "end": "9999-12-31"}),
+                     snapshot, analyst, today=TODAY)
+    assert "outside 1990-2100" in str(e.value.issues)
