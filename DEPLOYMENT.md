@@ -14,9 +14,8 @@ written to local files.
   file is gone.
 - A free web service is not an always-on production worker. Long extracts may
   be interrupted when the instance stops.
-- Email is not configured by these deployment files. The app defaults to a
-  local SMTP server, so notifications require an SMTP service and additional
-  production SMTP configuration.
+- Email requires a production SMTP service. The local Mailpit defaults do not
+  work on Render; configure the SMTP environment variables below.
 - This setup is for a demo, not production or sensitive real-world data.
 
 ## 1. Prepare the database
@@ -66,10 +65,24 @@ It creates a free web service. Add these environment variables when prompted:
 | `CORS_ORIGINS` | Netlify site origin, e.g. `https://your-site.netlify.app` |
 | `APP_BASE_URL` | Same Netlify site origin |
 | `GROQ_API_KEY` | Groq API key; needed for the AI assistant |
+| `SMTP_HOST` | SMTP server hostname from your provider |
+| `SMTP_PORT` | Usually `587` for STARTTLS or `465` for implicit SSL |
+| `SMTP_USERNAME` | SMTP username; leave blank only if the provider requires no authentication |
+| `SMTP_PASSWORD` | SMTP password or provider-generated credential |
+| `SMTP_USE_TLS` | `true` for STARTTLS (typically port 587), otherwise `false` |
+| `SMTP_USE_SSL` | `true` for implicit SSL (typically port 465), otherwise `false` |
+| `MAIL_FROM` | Verified sender, e.g. `DataPort <noreply@your-domain.com>` |
 
 Wait for the backend service to deploy and note its public URL, for example
 `https://dataport-api.onrender.com`. Confirm that
 `https://YOUR-RENDER-HOST/api/health` returns `{"status":"ok"}`.
+
+Set exactly one of `SMTP_USE_TLS` and `SMTP_USE_SSL` to `true`. For a typical
+provider using port 587, set `SMTP_USE_TLS=true` and `SMTP_USE_SSL=false`.
+The SMTP credentials are used by the same Render service's background worker.
+Use a sender address verified with your provider. Demo users have
+`@dataport.local` placeholder addresses, so notifications will not reach a real
+inbox until the recipient account uses a deliverable email address.
 
 The worker and API are supervised in one Render service. `render.yaml` sets the
 free plan and a temporary export directory deliberately; don't scale this
@@ -97,6 +110,9 @@ must exactly match the published Netlify origin.
 2. Use the `DEMO_USER_PASSWORD` configured during database setup.
 3. Check Render logs for both the API and worker starting without errors.
 4. Preview a small query, submit an extract, and check its status in the app.
-5. Remember that a CSV download is temporary and may be lost on a Render
-   restart. Configure an SMTP provider separately if email notifications are
-   required.
+5. To test email, use a request account with a real email address, submit a
+   small extract, wait for it to complete, then check that inbox and its spam
+   folder. Check Render logs for `send_email` completion or SMTP errors. The
+   email contains a sign-in link, not the CSV attachment.
+6. Remember that a CSV download is temporary and may be lost on a Render
+   restart.

@@ -24,6 +24,20 @@ services:
         sync: false
       - key: APP_BASE_URL
         sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        sync: false
+      - key: SMTP_USERNAME
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: SMTP_USE_TLS
+        sync: false
+      - key: SMTP_USE_SSL
+        sync: false
+      - key: MAIL_FROM
+        sync: false
       - key: LLM_PROVIDER
         value: groq
       - key: GROQ_API_KEY

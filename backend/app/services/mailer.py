@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import html
 import smtplib
+import ssl
 from email.message import EmailMessage
 
 from ..core.config import Settings
@@ -19,8 +20,25 @@ def send(settings: Settings, to: list[str], subject: str, text: str, html_body: 
     msg["Subject"] = subject
     msg.set_content(text)
     msg.add_alternative(html_body, subtype="html")
+    if settings.smtp_use_ssl:
+        with smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port, timeout=15,
+                              context=ssl.create_default_context()) as smtp:
+            _login(smtp, settings)
+            smtp.send_message(msg)
+        return
+
     with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=15) as smtp:
+        smtp.ehlo()
+        if settings.smtp_use_tls:
+            smtp.starttls(context=ssl.create_default_context())
+            smtp.ehlo()
+        _login(smtp, settings)
         smtp.send_message(msg)
+
+
+def _login(smtp: smtplib.SMTP, settings: Settings) -> None:
+    if settings.smtp_username:
+        smtp.login(settings.smtp_username, settings.smtp_password)
 
 
 def _layout(title: str, intro: str, rows: list[tuple[str, str]], button: tuple[str, str] | None, footer: str) -> str:
